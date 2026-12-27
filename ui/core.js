@@ -305,7 +305,16 @@ const Imap = {
   async kinds(folder, uids) {
     return (await this.fetch(folder, uids, 'BODY.PEEK[HEADER.FIELDS (FROM SUBJECT LIST-UNSUBSCRIBE LIST-ID PRECEDENCE)]')).map(o => ({ uid: +o.UID, headers: Mime.headers(o[Object.keys(o).find(k => k.startsWith('BODY[HEADER'))] || '') }));
   },
+  // Die zuletzt geoeffneten Mails bleiben im Arbeitsspeicher: Vorschau, dann Oeffnen laedt nur einmal.
+  recent: new Map(),
   async message(folder, uid) {
+    const key = folder + '\n' + uid; let msg = this.recent.get(key);
+    if (msg) this.recent.delete(key); else msg = await this.fetchMessage(folder, uid);
+    if (msg.files.reduce((n, f) => n + f.bin.length, 0) < 3e6) this.recent.set(key, msg);
+    if (this.recent.size > 20) this.recent.delete(this.recent.keys().next().value);
+    return msg;
+  },
+  async fetchMessage(folder, uid) {
     const o = (await this.fetch(folder, [uid], 'BODY.PEEK[]'))[0];
     if (!o) throw new Error('Die Nachricht ist nicht mehr vorhanden.');
     return Mime.parse(o['BODY[]'] || '');
@@ -345,9 +354,9 @@ const Dav = {
     for (let hop = 0; hop < 6; hop++) {
       const r = await Native.call('http', { method, url, headers, body: b64utf8(body) });
       if ([301, 302, 307, 308].includes(r.status) && r.location) { url = new URL(r.location, url).href; continue; }
-      if (r.status === 401) throw Object.assign(new Error('Apple hat die Anmeldung abgelehnt. Prüfe Apple Account und App-Passwort.'), { login: true });
+      if (r.status === 401) throw Object.assign(new Error('Apple hat die Anmeldung abgelehnt. Prüfe Apple Account und App-Passwort.'), { login: true, status: 401 });
       if (r.status === 412) throw new Error('Der Eintrag wurde inzwischen auf einem anderen Gerät geändert. Bitte neu laden.');
-      if (!ok.includes(r.status)) throw new Error(`iCloud antwortet mit Fehler ${r.status}.`);
+      if (!ok.includes(r.status)) throw Object.assign(new Error(`iCloud antwortet mit Fehler ${r.status}.`), { status: r.status });
       return { url, etag: r.etag, text: decodeBin(atob(r.body), 'utf-8') };
     }
     throw new Error('Zu viele Weiterleitungen.');
@@ -361,6 +370,13 @@ const Dav = {
       const href = [...el.children].find(c => c.localName === 'href');
       return { url: new URL(href.textContent.trim(), r.url).href, find, text: n => { const e = find(n); return e ? e.textContent.trim() : ''; } };
     });
+  },
+  // Die gemerkte Adresse spart bei jedem Start zwei Anfragen. Gilt sie nicht mehr, wird sie neu erfragt.
+  async at(kind, fn) {
+    const known = await Cache.get('adresse-' + kind);
+    if (known && !this.homes[kind]) try { const r = await fn(known); this.homes[kind] = this.homes[kind] || Promise.resolve(known); return r; } catch (e) { if (!e.status) throw e; }
+    const home = await this.home(kind); if (home !== known) Cache.set('adresse-' + kind, home);
+    return fn(home);
   },
   home(kind) {
     if (!this.homes[kind]) {
@@ -378,7 +394,7 @@ const Dav = {
     return this.homes[kind];
   },
   async calendars() {
-    const rows = await this.multi('PROPFIND', await this.home('cal'), 1, '<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:prop><d:displayname/><d:resourcetype/><a:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/></d:prop></d:propfind>');
+    const rows = await this.at('cal', home => this.multi('PROPFIND', home, 1, '<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:prop><d:displayname/><d:resourcetype/><a:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/></d:prop></d:propfind>'));
     return rows.filter(r => {
       const t = r.find('resourcetype'), comp = r.find('supported-calendar-component-set');
       return t && t.getElementsByTagNameNS('urn:ietf:params:xml:ns:caldav', 'calendar').length && (!comp || [...comp.children].some(c => c.getAttribute('name') === 'VEVENT'));
@@ -393,19 +409,26 @@ const Dav = {
     const rows = await this.multi('REPORT', cal.url, 1, `<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="${z(from)}" end="${z(to)}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`);
     return rows.map(r => ({ url: r.url, etag: r.text('getetag'), data: r.text('calendar-data') })).filter(r => r.data);
   },
-  async contacts() {
-    const home = await this.home('card');
-    const books = (await this.multi('PROPFIND', home, 1, '<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>'))
-      .filter(r => { const t = r.find('resourcetype'); return t && t.getElementsByTagNameNS('urn:ietf:params:xml:ns:carddav', 'addressbook').length; });
-    const out = [];
+  // old: letzter Stand. Nur Neues und Geaendertes wird geladen; ohne Aenderung kommt old selbst zurueck.
+  async contacts(old, full) {
+    const books = (await this.at('card', home => this.multi('PROPFIND', home, 1, '<d:propfind xmlns:d="DAV:" xmlns:s="http://calendarserver.org/ns/"><d:prop><d:resourcetype/><s:getctag/></d:prop></d:propfind>')))
+      .filter(r => { const t = r.find('resourcetype'); return t && t.getElementsByTagNameNS('urn:ietf:params:xml:ns:carddav', 'addressbook').length; }).map(r => ({ url: r.url, tag: r.text('getctag') }));
+    const state = books.every(b => b.tag) ? JSON.stringify(books) : '';
+    if (old && !full && state && state === old.state) return old;
+    const plain = t => t.replace(/^W\/|"/g, ''), have = new Map(old ? old.cards.map(c => [c.url, c]) : []), out = [];
     for (const b of books) {
-      const refs = (await this.multi('PROPFIND', b.url, 1, '<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>')).map(r => r.url).filter(u => /\.vcf$/i.test(new URL(u).pathname));
-      for (let i = 0; i < refs.length; i += 100) {
-        const rows = await this.multi('REPORT', b.url, 1, `<c:addressbook-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><c:address-data/></d:prop>${refs.slice(i, i + 100).map(u => `<d:href>${escapeHtml(new URL(u).pathname)}</d:href>`).join('')}</c:addressbook-multiget>`);
-        out.push(...rows.map(r => ({ url: r.url, etag: r.text('getetag'), data: r.text('address-data') })).filter(r => r.data));
-      }
+      const refs = (await this.multi('PROPFIND', b.url, 1, '<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>')).map(r => ({ url: r.url, etag: r.text('getetag') })).filter(r => /\.vcf$/i.test(new URL(r.url).pathname));
+      const parts = [], miss = refs.filter(r => { const c = have.get(r.url); if (!c || !r.etag || plain(c.etag) !== plain(r.etag)) return true; out.push(c); return false; }).map(r => r.url);
+      for (let i = 0; i < miss.length; i += 50) parts.push(miss.slice(i, i + 50));
+      const next = async () => {
+        for (let part; (part = parts.shift());) {
+          const rows = await this.multi('REPORT', b.url, 1, `<c:addressbook-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><c:address-data/></d:prop>${part.map(u => `<d:href>${escapeHtml(new URL(u).pathname)}</d:href>`).join('')}</c:addressbook-multiget>`);
+          out.push(...rows.map(r => ({ url: r.url, etag: r.text('getetag'), data: r.text('address-data') })).filter(r => r.data));
+        }
+      };
+      await Promise.all([next(), next(), next()]);
     }
-    return { book: books[0] && books[0].url, cards: out };
+    return { state, book: books[0] && books[0].url, cards: out };
   },
   put: (url, type, body, etag) => Dav.request('PUT', url, { headers: { 'Content-Type': type + '; charset=utf-8', ...(etag ? { 'If-Match': etag } : { 'If-None-Match': '*' }) }, body }),
   remove: (url, etag) => Dav.request('DELETE', url, { headers: etag ? { 'If-Match': etag } : {} })
@@ -626,7 +649,7 @@ const Vcard = {
       else if (l.name === 'ADR') c.addresses.push({ raw: l.raw, parts: Lines.split(l.value), value: (a => [a[2], [a[5], a[3]].filter(Boolean).join(' '), a[6]].filter(Boolean).join('\n'))(Lines.split(l.value)), label: label(l) });
       else if (l.name === 'URL') c.urls.push({ raw: l.raw, value: v, label: label(l) });
       else if (l.name === 'NOTE') c.note = v;
-      else if (l.name === 'BDAY') c.bday = v.replace(/^(\d{4})-?(\d\d)-?(\d\d).*/, '$1-$2-$3');
+      else if (l.name === 'BDAY') { c.bday = v.trim().replace(/^(\d{4})-?(\d\d)-?(\d\d).*/, '$1-$2-$3'); c.noYear = c.bday.slice(0, 4) === (l.params['X-APPLE-OMIT-YEAR'] || '1604'); }
       else if (l.name === 'PHOTO' && /^(b|base64)$/i.test(l.params.ENCODING || '')) c.photo = 'data:image/jpeg;base64,' + l.value.replace(/[^A-Za-z0-9+/=]/g, '');
       else if (l.name === 'UID') c.uid = v;
       else if (l.name === 'X-ADDRESSBOOKSERVER-MEMBER') c.members.push(v.replace(/^urn:uuid:/i, ''));
@@ -636,6 +659,11 @@ const Vcard = {
     c.byFirst = c.name.trim().toLocaleLowerCase('de');
     c.sort = (c.last || c.name).trim().toLocaleLowerCase('de');
     return c;
+  },
+  // Geburtstag als Tag, Monat (ab 0) und Jahr (0 = unbekannt); auch ohne Jahr wie --05-04. Sonst leer.
+  birth(c) {
+    const p = c.bday.match(/^(?:(\d{4})|--?)-?(\d\d)-?(\d\d)/), m = p ? +p[2] - 1 : 12, d = p ? +p[3] : 0;
+    return m >= 0 && m < 12 && d > 0 && d < 32 ? { d, m, y: c.noYear ? 0 : +(p[1] || 0) } : {};
   },
   // Neue Zeile fuer Telefon, E-Mail, Webseite oder Adresse mit Bezeichnung (cell, home, work ...).
   line(name, x) {

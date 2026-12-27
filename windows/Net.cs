@@ -56,6 +56,14 @@ namespace CloudDeck
         // Aus der Antwort auf SELECT: Nummernkreis des Ordners und naechste freie Nummer.
         public long Validity, UidNext;
 
+        static Net()
+        {
+            // Mehrere Anfragen zugleich und ohne Rueckfrage vor dem Senden; Verbindungen bleiben offen.
+            ServicePointManager.DefaultConnectionLimit = 8;
+            ServicePointManager.Expect100Continue = false;
+            ServicePointManager.UseNagleAlgorithm = false;
+        }
+
         public Net(Account a) { account = a; }
 
         // Zeilenweises Lesen/Schreiben ueber eine (verschluesselte) Verbindung.
@@ -277,6 +285,8 @@ namespace CloudDeck
             HttpWebRequest r = (HttpWebRequest)WebRequest.Create(u);
 #endif
             r.Method = method;
+            r.Proxy = null; // wie IMAP direkt verbinden; die Suche nach einem Proxy kostet beim ersten Mal Sekunden
+            r.AutomaticDecompression = DecompressionMethods.GZip;
             r.AllowAutoRedirect = false; // Weiterleitungen folgt die Oberflaeche, damit der Host erneut geprueft wird
             r.UserAgent = "CloudDeck/1.1";
             r.Timeout = r.ReadWriteTimeout = 60000;

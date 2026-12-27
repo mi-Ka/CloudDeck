@@ -147,7 +147,7 @@ const Setup = {
         let pw = f.pass.value.trim();
         if (/^[a-z]{16}$/i.test(pw)) pw = pw.match(/.{4}/g).join('-');
         await Native.call('login', { appleId: f.id.value.trim(), mail: f.mail.value.trim(), name: f.name.value.trim(), password: pw });
-        Dav.homes = {};
+        Setup.account = null; await Cache.clear(); Dav.homes = {};
         try { await Dav.home('cal'); } catch (x) {
           if (x.login) { await Native.call('logout'); throw new Error('Mail funktioniert, aber der Apple Account wurde für Kalender und Kontakte abgelehnt. Bitte prüfe das erste Feld.'); }
           toast(x.message, true);
@@ -166,7 +166,7 @@ const Setup = {
   },
   async signOut() {
     if (!await confirmDialog('App-Passwort entfernen?', 'Mail, Kalender und Kontakte werden auf diesem Gerät getrennt. Deine Daten in iCloud bleiben unverändert.', 'Entfernen')) return;
-    await Native.call('logout'); Pref.set('mail-vip', null); Pref.set('mail-absender', null); location.reload();
+    await Native.call('logout'); Setup.account = null; await Cache.clear(); Pref.set('mail-vip', null); Pref.set('mail-absender', null); location.reload();
   },
   async settings() {
     let push = await Native.call('push');

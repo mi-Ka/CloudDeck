@@ -2,57 +2,95 @@
 const DAY = 86400000;
 const HOUR = 56, BDAY = { url: 'geburtstage', name: 'Geburtstage', color: '#8e8e93', writable: false, gift: true };
 const CalendarView = {
-  root: 1, cals: [], hidden: new Set(JSON.parse(localStorage.getItem('kalender-aus') || '[]')), mode: localStorage.getItem('kalender-ansicht') || 'month', cursor: new Date(), events: [], births: null, token: 0, drag: null, picked: null, timer: null,
+  root: 1, cals: [], hidden: new Set(JSON.parse(localStorage.getItem('kalender-aus') || '[]')), mode: localStorage.getItem('kalender-ansicht') || 'month', cursor: new Date(), events: [], births: null, months: new Map(), month: '', loaded: 0, token: 0, drag: null, picked: null, timer: null,
   async show(app) {
     this.side = h('nav', { class: 'side', 'aria-label': 'Kalender' });
     this.title = h('h1', {}); this.grid = h('div', { class: 'grid' }); this.agenda = h('div', { class: 'agenda' });
-    this.modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'Ansicht' }, [['day', 'Tag'], ['week', 'Woche'], ['month', 'Monat']].map(([m, t]) => h('button', { type: 'button', 'data-mode': m, onclick: guard(() => { this.mode = m; localStorage.setItem('kalender-ansicht', m); return this.load(); }) }, t)));
+    this.modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'Ansicht' }, [['day', 'Tag'], ['week', 'Woche'], ['month', 'Monat']].map(([m, t]) => h('button', { type: 'button', 'data-mode': m, onclick: guard(() => { this.mode = m; localStorage.setItem('kalender-ansicht', m); return this.look(); }) }, t)));
     app.replaceChildren(this.side, h('section', { class: 'cal' }, h('header', {}, iconButton('back', 'Kalenderliste', () => pane(0), { class: 'ib phone' }), sideToggle('back'), this.title,
-      iconButton('back', 'Zurück blättern', guard(() => this.step(-1))), h('button', { type: 'button', class: 'pill', onclick: guard(() => { this.cursor = new Date(); return this.load(); }) }, 'Heute'), iconButton('next', 'Weiter blättern', guard(() => this.step(1))),
+      iconButton('back', 'Zurück blättern', guard(() => this.step(-1))), h('button', { type: 'button', class: 'pill', onclick: guard(() => { this.cursor = new Date(); return this.look(); }) }, 'Heute'), iconButton('next', 'Weiter blättern', guard(() => this.step(1))),
       iconButton('plus', 'Neuer Termin', () => this.edit(null, this.cursor))), this.modes, this.grid, this.agenda));
     pane(1);
     this.grid.replaceChildren(spinner());
-    this.cals = await Dav.calendars();
+    const [cals, months] = await Promise.all([Cache.get('kalender'), Cache.get('termine')]);
+    this.cals = cals || []; this.months = new Map(months || []); this.month = '';
     this.drawSide();
-    clearInterval(this.timer); this.timer = setInterval(() => this.now(), 60000);
-    await this.load();
-    this.loadBirths().catch(e => console.warn(e.message));
+    return this.resume();
   },
-  hide() { clearInterval(this.timer); this.token++; closeMenu(); },
+  // Gemerkten Stand sofort zeigen, dann Kalender, Termine und Geburtstage abgleichen.
+  async resume() {
+    clearInterval(this.timer); this.timer = setInterval(() => this.now(), 60000);
+    this.loadBirths().catch(e => { console.warn(e.message); if (!this.births) toast('Geburtstage nicht geladen – ' + e.message, true); });
+    const first = this.cals.length ? this.load() : null; if (first) first.catch(() => {});
+    const cals = await Dav.calendars();
+    if (JSON.stringify(cals) !== JSON.stringify(this.cals)) { this.cals = cals; Cache.set('kalender', cals); this.drawSide(); this.month = ''; await this.load(); } else await first;
+  },
+  hide() { clearInterval(this.timer); this.token++; this.loaded = 0; closeMenu(); },
   // Den Geburtstagskalender liefert iCloud nicht ueber CalDAV: aus den Kontakten bilden.
   async loadBirths() {
-    if (!this.births) this.births = (await Dav.contacts()).cards.map(c => Vcard.read(c)).filter(c => !c.group && /^\d{4}-\d\d-\d\d$/.test(c.bday)).map(c => ({ name: c.name, m: +c.bday.slice(5, 7) - 1, d: +c.bday.slice(8), y: +c.bday.slice(0, 4) }));
-    if (!this.births.length || !this.grid.isConnected) return;
-    this.drawSide(); this.draw();
+    const use = () => {
+      const now = Book.births(); if (!now || JSON.stringify(now) === JSON.stringify(this.births)) return;
+      this.births = now; if (this.grid.isConnected) { this.drawSide(); if (this.cals.length) this.draw(); }
+    };
+    await Book.load(); use(); await Book.sync(); use();
   },
   birthsOn(day) {
     if (!this.births || this.hidden.has(BDAY.url)) return [];
-    return this.births.filter(b => b.m === day.getMonth() && b.d === day.getDate()).map(b => ({ title: 'Geburtstag von ' + b.name, location: '', notes: b.y > 1604 && day.getFullYear() > b.y ? `Wird ${day.getFullYear() - b.y}` : '', day: true, start: day, end: new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1), cal: BDAY, people: 0 }));
+    return this.births.filter(b => b.m === day.getMonth() && Math.min(b.d, new Date(day.getFullYear(), b.m + 1, 0).getDate()) === day.getDate()).map(b => ({ title: 'Geburtstag von ' + b.name, location: '', notes: b.y && day.getFullYear() > b.y ? `Wird ${day.getFullYear() - b.y}` : '', day: true, start: day, end: new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1), cal: BDAY, people: 0 }));
   },
   drawSide() {
     const item = c => h('label', { class: 'nav' }, h('input', { type: 'checkbox', class: 'check', checked: !this.hidden.has(c.url), style: `--c:${c.color}`, onchange: e => {
       if (e.target.checked) this.hidden.delete(c.url); else this.hidden.add(c.url);
       localStorage.setItem('kalender-aus', JSON.stringify([...this.hidden])); this.draw();
     } }), c.gift && icon('gift'), h('span', {}, c.name));
-    this.side.replaceChildren(grip('side'), h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), viewMenu(() => { this.births = null; return this.show(document.getElementById('app')); })),
+    this.side.replaceChildren(grip('side'), h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), viewMenu(() => { this.loaded = 0; return this.resume(); })),
       h('div', { class: 'rows' }, h('div', { class: 'section' }, h('h2', {}, 'Kalender')), this.cals.map(item), this.births && this.births.length ? [h('h3', { class: 'sub' }, 'Aus Kontakten'), item(BDAY)] : null));
   },
-  step(n) { const c = this.cursor, d = { day: 1, week: 7 }[this.mode]; this.cursor = d ? new Date(c.getFullYear(), c.getMonth(), c.getDate() + d * n) : new Date(c.getFullYear(), c.getMonth() + n, 1); return this.load(); },
-  range() {
-    const c = this.cursor, week = this.mode === 'week', first = week ? c : new Date(c.getFullYear(), c.getMonth(), 1);
+  step(n) { const c = this.cursor, d = { day: 1, week: 7 }[this.mode]; this.cursor = d ? new Date(c.getFullYear(), c.getMonth(), c.getDate() + d * n) : new Date(c.getFullYear(), c.getMonth() + n, 1); return this.look(); },
+  range(mode = this.mode) {
+    const c = this.cursor, week = mode === 'week', first = week ? c : new Date(c.getFullYear(), c.getMonth(), 1);
     const from = new Date(first.getFullYear(), first.getMonth(), first.getDate() - (first.getDay() + 6) % 7);
     const days = week ? 7 : Math.ceil((new Date(c.getFullYear(), c.getMonth() + 1, 0).getDate() + (first.getDay() + 6) % 7) / 7) * 7;
     return [from, new Date(from.getFullYear(), from.getMonth(), from.getDate() + days), days];
   },
+  // Blaettern und Umschalten: Innerhalb eines Monats ist alles schon da.
+  look() { if (this.month === this.key() && Date.now() - this.loaded < 60000) { this.draw(); return; } return this.load(); },
+  key() { return this.cursor.getFullYear() + '-' + this.cursor.getMonth(); },
+  expand(items, from, to) { return this.cals.flatMap(cal => (items[cal.url] || []).flatMap(i => Ical.instances(i, from, to).map(e => ({ ...e, cal })))).sort((a, b) => b.day - a.day || a.start - b.start); },
+  // Termine eines Monatsblatts; bei einem Fehler bleibt fuer diesen Kalender der alte Stand.
+  async fetchMonth(key, from, to, failed = []) {
+    const old = this.months.get(key) || {}, items = {};
+    await Promise.all(this.cals.map(async cal => { try { items[cal.url] = await Dav.events(cal, from, to); } catch (e) { if (e.login) throw e; failed.push(cal.name + ': ' + e.message); items[cal.url] = old[cal.url] || []; } }));
+    this.months.delete(key); this.months.set(key, items);
+    while (this.months.size > 12) this.months.delete(this.months.keys().next().value);
+    Cache.set('termine', [...this.months]);
+    return items;
+  },
   async load() {
-    const token = ++this.token, [from, to] = this.range();
-    this.events = []; this.picked = null; this.draw(); this.grid.classList.add('busy');
+    // Ein Monatsblatt besteht aus ganzen Wochen und enthaelt damit auch jede Woche und jeden Tag des Monats.
+    const token = ++this.token, key = this.key(), [from, to] = this.range('month'), known = this.months.get(key), sign = x => JSON.stringify(x);
+    if (key !== this.month) { this.month = key; this.picked = null; this.events = known ? this.expand(known, from, to) : []; }
+    this.draw(); this.grid.classList.add('busy');
     const failed = [];
-    const lists = await Promise.all(this.cals.map(async cal => { try { return (await Dav.events(cal, from, to)).flatMap(i => Ical.instances(i, from, to).map(e => ({ ...e, cal }))); } catch (e) { if (e.login) throw e; failed.push(cal.name + ': ' + e.message); return []; } }));
-    if (token !== this.token) return;
-    this.events = lists.flat().sort((a, b) => b.day - a.day || a.start - b.start);
-    this.grid.classList.remove('busy'); this.draw();
-    if (failed.length) toast('Nicht geladen – ' + failed.join('; '), true);
+    try {
+      const items = await this.fetchMonth(key, from, to, failed);
+      if (token !== this.token) return;
+      this.loaded = failed.length ? 0 : Date.now(); this.grid.classList.remove('busy');
+      if (!known || sign(known) !== sign(items)) { this.picked = null; this.events = this.expand(items, from, to); this.draw(); }
+    } finally { if (token === this.token) this.grid.classList.remove('busy'); }
+    if (failed.length) return toast('Nicht geladen – ' + failed.join('; '), true);
+    this.ahead(token).catch(e => console.warn(e.message));
+  },
+  // Nachbarmonate im Hintergrund holen, damit Blaettern nicht wartet.
+  async ahead(token) {
+    const c = this.cursor;
+    for (const n of [1, -1]) {
+      const first = new Date(c.getFullYear(), c.getMonth() + n, 1), key = first.getFullYear() + '-' + first.getMonth();
+      if (this.months.has(key)) continue;
+      const [from, to] = this.range.call({ cursor: first, mode: 'month' });
+      await new Promise(r => setTimeout(r, 300)); if (token !== this.token) return;
+      const failed = []; await this.fetchMonth(key, from, to, failed); if (failed.length) this.months.delete(key);
+    }
   },
   on(day) { const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1); return [...this.birthsOn(day), ...this.events.filter(e => !this.hidden.has(e.cal.url) && e.start < next && (e.end > day || +e.start >= +day))]; },
   time: d => d.toLocaleTimeString('de', { hour: '2-digit', minute: '2-digit' }),
@@ -97,8 +135,8 @@ const CalendarView = {
       this.grid.style.gridTemplateRows = `34px repeat(${days / 7},minmax(0,1fr))`;
       this.grid.replaceChildren(...['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d, i) => h('div', { class: 'wd' + (new Date().getMonth() === c.getMonth() && new Date().getFullYear() === c.getFullYear() && (new Date().getDay() + 6) % 7 === i ? ' now' : '') }, d)), ...Array.from({ length: days }, (_, i) => {
         const d = at(i), list = this.on(d);
-        return this.target(h('div', { class: 'day' + (d.getMonth() !== c.getMonth() ? ' out' : '') + (i % 7 > 4 ? ' end' : '') + (d.toDateString() === today ? ' today' : '') + (d.toDateString() === c.toDateString() ? ' sel' : ''), onclick: () => { this.cursor = d; if (d.getMonth() === c.getMonth()) { for (const x of this.grid.querySelectorAll('.sel')) x.classList.remove('sel'); this.grid.children[i + 7].classList.add('sel'); this.drawAgenda(); } else guard(() => this.load())(); }, ondblclick: () => this.edit(null, d), oncontextmenu: x => this.emptyMenu(x, d) },
-          h('button', { type: 'button', class: 'num', 'aria-label': d.toLocaleDateString('de', { dateStyle: 'full' }) + `, ${list.length} Termine` }, String(d.getDate())), list.slice(0, list.length > 4 ? 3 : 4).map(e => this.chip(e, d)), list.length > 4 ? h('button', { type: 'button', class: 'more', onclick: x => { x.stopPropagation(); this.cursor = d; this.mode = 'day'; guard(() => this.load())(); } }, `+${list.length - 3} weitere`) : null,
+        return this.target(h('div', { class: 'day' + (d.getMonth() !== c.getMonth() ? ' out' : '') + (i % 7 > 4 ? ' end' : '') + (d.toDateString() === today ? ' today' : '') + (d.toDateString() === c.toDateString() ? ' sel' : ''), onclick: () => { this.cursor = d; if (d.getMonth() === c.getMonth()) { for (const x of this.grid.querySelectorAll('.sel')) x.classList.remove('sel'); this.grid.children[i + 7].classList.add('sel'); this.drawAgenda(); } else guard(() => this.look())(); }, ondblclick: () => this.edit(null, d), oncontextmenu: x => this.emptyMenu(x, d) },
+          h('button', { type: 'button', class: 'num', 'aria-label': d.toLocaleDateString('de', { dateStyle: 'full' }) + `, ${list.length} Termine` }, String(d.getDate())), list.slice(0, list.length > 4 ? 3 : 4).map(e => this.chip(e, d)), list.length > 4 ? h('button', { type: 'button', class: 'more', onclick: x => { x.stopPropagation(); this.cursor = d; this.mode = 'day'; guard(() => this.look())(); } }, `+${list.length - 3} weitere`) : null,
           h('span', { class: 'dots' }, list.slice(0, 4).map(e => h('i', { style: `background:${e.cal.color}` })))), (x, g) => this.shift(g, d));
       }));
     }
@@ -114,7 +152,7 @@ const CalendarView = {
   // Stundenraster fuer einen oder mehrere Tage
   hours(dates, today) {
     const cols = `grid-template-columns:72px repeat(${dates.length},minmax(0,1fr))`;
-    const head = h('div', { class: 'whead', style: cols }, dates.length > 1 ? [h('span'), dates.map(d => h('button', { type: 'button', class: 'dayname' + (d.toDateString() === today ? ' today' : ''), title: 'Tag anzeigen', onclick: guard(() => { this.cursor = d; this.mode = 'day'; return this.load(); }) }, h('b', {}, String(d.getDate())), ' ' + d.toLocaleDateString('de', { weekday: 'short' }).replace('.', '')))] : null,
+    const head = h('div', { class: 'whead', style: cols }, dates.length > 1 ? [h('span'), dates.map(d => h('button', { type: 'button', class: 'dayname' + (d.toDateString() === today ? ' today' : ''), title: 'Tag anzeigen', onclick: guard(() => { this.cursor = d; this.mode = 'day'; return this.look(); }) }, h('b', {}, String(d.getDate())), ' ' + d.toLocaleDateString('de', { weekday: 'short' }).replace('.', '')))] : null,
       h('span', { class: 'allday' }, 'Ganztägig'), dates.map(d => this.target(h('div', { class: 'whole', ondblclick: () => this.edit(null, d), oncontextmenu: x => this.emptyMenu(x, d) }, this.on(d).filter(e => e.day).map(e => this.chip(e, d))), (x, g) => this.shift(g, d))));
     const columns = dates.map(d => {
       const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);

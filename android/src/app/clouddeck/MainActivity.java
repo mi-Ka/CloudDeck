@@ -333,6 +333,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Abbrechen", null)
                 .setPositiveButton("Löschen", (d, w) -> {
                     bridge.forget();
+                    if (localLoaded) local.evaluateJavascript("Setup.account=null;Cache.clear()", null);
                     WebStorage.getInstance().deleteAllData();
                     localLoaded = false;
                     web.clearCache(true);

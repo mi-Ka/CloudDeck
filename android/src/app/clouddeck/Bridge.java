@@ -24,7 +24,7 @@ import org.json.JSONObject;
 /** Befehle der lokalen Oberflaeche (assets, Quelle: ui/). Nur in der lokalen WebView angemeldet, nie bei Webseiten. */
 class Bridge {
     private final MainActivity app;
-    private final ExecutorService pool = Executors.newFixedThreadPool(4);
+    private final ExecutorService pool = Executors.newFixedThreadPool(8);
     private volatile Net.Account account;
     private volatile Net net;
     private volatile boolean polling;

@@ -294,7 +294,7 @@ class Net {
         String path = u.getRawPath() == null || u.getRawPath().isEmpty() ? "/" : u.getRawPath();
         if (u.getRawQuery() != null) path += "?" + u.getRawQuery();
         StringBuilder head = new StringBuilder(method + " " + path + " HTTP/1.1\r\nHost: " + host
-                + "\r\nConnection: close\r\nUser-Agent: CloudDeck/1.1\r\nContent-Length: " + body.length
+                + "\r\nAccept-Encoding: gzip\r\nUser-Agent: CloudDeck/1.1\r\nContent-Length: " + body.length
                 + "\r\nAuthorization: Basic " + Base64.getEncoder().encodeToString(
                         (account.appleId + ":" + account.password).getBytes(StandardCharsets.UTF_8)) + "\r\n");
         for (Map.Entry<String, String> h : headers.entrySet()) {
@@ -302,15 +302,57 @@ class Net {
             head.append(h.getKey()).append(": ").append(h.getValue()).append("\r\n");
         }
         noLineBreaks(method + path);
-        try (Wire w = new Wire(tls(connect(host, 443), host, 443))) {
-            w.write(head.toString());
-            if (body.length > 0) w.write(body);
+        head.append("\r\n");
+        // Offene Verbindung wiederverwenden: spart je Anfrage den Verbindungsaufbau. Aenderungen immer auf einer
+        // frischen Verbindung, weil sie nach einem Abbruch nicht gefahrlos wiederholt werden duerfen.
+        Wire old = method.equals("PUT") || method.equals("DELETE") ? null : take(host);
+        if (old != null) {
+            try { return exchange(old, host, head.toString(), body); } catch (IOException e) { /* ruhend getrennt: neu verbinden */ }
+        }
+        return exchange(new Wire(tls(connect(host, 443), host, 443)), host, head.toString(), body);
+    }
+
+    private static class Idle { String host; Wire wire; long since; }
+    private final java.util.ArrayDeque<Idle> idle = new java.util.ArrayDeque<>();
+
+    private Wire take(String host) {
+        synchronized (idle) {
+            for (java.util.Iterator<Idle> i = idle.iterator(); i.hasNext(); ) {
+                Idle x = i.next();
+                boolean stale = System.nanoTime() - x.since > 30_000_000_000L;
+                if (!stale && !x.host.equals(host)) continue;
+                i.remove();
+                if (!stale) return x.wire;
+                x.wire.close();
+            }
+        }
+        return null;
+    }
+
+    private void give(String host, Wire w) {
+        Idle x = new Idle();
+        x.host = host; x.wire = w; x.since = System.nanoTime();
+        synchronized (idle) {
+            idle.addFirst(x);
+            if (idle.size() > 8) idle.removeLast().wire.close();
+        }
+    }
+
+    private HttpResult exchange(Wire w, String host, String head, byte[] body) throws IOException {
+        boolean keep = false;
+        try {
+            byte[] h = head.getBytes(StandardCharsets.ISO_8859_1), all = java.util.Arrays.copyOf(h, h.length + body.length);
+            System.arraycopy(body, 0, all, h.length, body.length);
+            w.write(all);
             HttpResult r = new HttpResult();
-            boolean chunked;
+            boolean chunked, gzip, end;
             int length;
             do {
-                r.status = Integer.parseInt(w.readLine(null).split(" ")[1]);
-                chunked = false;
+                String[] first = w.readLine(null).split(" ");
+                if (first.length < 2) throw new IOException("Unerwartete Antwort");
+                r.status = Integer.parseInt(first[1]);
+                end = !first[0].equals("HTTP/1.1");
+                chunked = gzip = false;
                 length = -1;
                 for (String line; !(line = w.readLine(null)).isEmpty(); ) {
                     int colon = line.indexOf(':');
@@ -320,6 +362,8 @@ class Net {
                     else if (key.equals("etag")) r.etag = value;
                     else if (key.equals("content-length")) length = Integer.parseInt(value);
                     else if (key.equals("transfer-encoding")) chunked = value.toLowerCase(Locale.ROOT).contains("chunked");
+                    else if (key.equals("content-encoding")) gzip = value.equalsIgnoreCase("gzip");
+                    else if (key.equals("connection")) end |= value.equalsIgnoreCase("close");
                 }
             } while (r.status < 200);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -329,15 +373,28 @@ class Net {
                         w.readExact(n, out);
                         w.readLine(null);
                     }
+                    while (!w.readLine(null).isEmpty()) { /* Nachspann */ }
                 } else if (length >= 0) {
                     w.readExact(length, out);
                 } else {
+                    end = true;
                     byte[] buf = new byte[16384];
                     for (int k; (k = w.in.read(buf)) > 0; ) out.write(buf, 0, k);
                 }
             }
             r.body = out.toByteArray();
+            if (gzip && r.body.length > 0) {
+                ByteArrayOutputStream plain = new ByteArrayOutputStream();
+                try (InputStream z = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(r.body))) {
+                    byte[] buf = new byte[16384];
+                    for (int k; (k = z.read(buf)) > 0; ) plain.write(buf, 0, k);
+                }
+                r.body = plain.toByteArray();
+            }
+            keep = !end;
             return r;
+        } finally {
+            if (keep) give(host, w); else w.close();
         }
     }
 
@@ -345,5 +402,6 @@ class Net {
         if (imap != null) imap.close();
         imap = null;
         selected = null;
+        synchronized (idle) { for (Idle x : idle) x.wire.close(); idle.clear(); }
     }
 }

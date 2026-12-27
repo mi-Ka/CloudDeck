@@ -49,6 +49,7 @@ als `CloudDeck-<versionCode>.apk` an ein neues GitHub-Release hängen.
 - **Neuer Termin:** Doppelklick in den Kalender, auf Handy und Tablet `+`.
 - **Kategorien, VIP, Markiert:** links unter dem Eingang. Rechtsklick oder langes Drücken auf eine Mail macht den Absender zum VIP
   oder ordnet ihn fest einer Kategorie zu. „Markiert“ zeigt Mails aus allen Ordnern außer Spam und Papierkorb.
+- **Geburtstage im Kalender** kommen aus den Kontakten, auch ohne Jahreszahl. Links lassen sie sich ausblenden.
 - **Zahnrad:** Aktualisieren, Einstellungen, Kategorien ausblenden, Papierkorb und Spam leeren.
 - **Spaltenbreite:** am Rand der Spalte ziehen; Doppelklick stellt die alte Breite wieder her.
 - **Entwürfe:** werden beim Schreiben automatisch unter „Entwürfe“ gesichert (mit Anhängen über 3 MB nur beim Schließen).
@@ -66,6 +67,8 @@ als `CloudDeck-<versionCode>.apk` an ein neues GitHub-Release hängen.
 ## Sicherheit
 
 - Das App-Passwort liegt verschlüsselt auf dem Gerät: Windows-Datenschutz (DPAPI) in `%LOCALAPPDATA%\CloudDeck`, auf Android per Keystore. Es geht nur an Apples Server.
+- Damit Ansichten sofort erscheinen, merkt sich CloudDeck auf dem Gerät Kontakte, Termine und die ersten 40 Zeilen des Eingangs (Absender, Betreff, Textanfang).
+  Sie liegen unverschlüsselt im privaten App-Speicher (Windows: `%LOCALAPPDATA%\CloudDeck`). „Konto trennen“ löscht sie.
 - `%USERPROFILE%\android-build\clouddeck.keystore` und `clouddeck.pass` aufheben: Nur damit lassen sich Updates über die installierte Android-App legen.
 
 ## Neu bauen

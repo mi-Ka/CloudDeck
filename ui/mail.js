@@ -12,7 +12,7 @@ const WORDS = {
 const num = n => n.toLocaleString('de');
 const MailView = {
   root: 1, folders: [], folder: null, uids: [], rows: [], current: null, query: '', filter: '', token: 0, timer: null, contacts: null, unread: 0,
-  sel: new Set(), anchor: null, picking: false, drag: null, cat: '', known: new Map(), catUnread: {},
+  sel: new Set(), anchor: null, picking: false, drag: null, cat: '', known: new Map(), catUnread: {}, counted: 0, run: null,
   flagged: { role: 'flagged', raw: Imap.ALL, virtual: true, name: 'Markiert', unread: 0, count: 0 },
 
   async show(app) {
@@ -33,15 +33,40 @@ const MailView = {
     this.filter = this.query = this.cat = ''; this.clearDetail();
     pane(1);
     this.listBox.replaceChildren(spinner());
-    await this.loadFolders();
-    this.folder = this.byRole('inbox') || this.folders[0];
-    this.drawSide();
+    this.folders = []; this.folder = null; this.uids = []; this.rows = [];
+    await this.restore();
+    return this.resume();
+  },
+  // Eingang vom letzten Mal: steht sofort da, der Abgleich folgt.
+  async restore() {
+    const old = await Cache.get('post'); if (!old || !old.folders.length) return;
+    this.folders = old.folders; this.folder = this.byRole('inbox') || this.folders[0]; this.uids = old.uids; this.rows = old.rows; this.next = this.rows.length;
+    this.unread = old.unread; this.catUnread = old.cats; this.flagged.count = old.flagged; Imap.sources = this.sourcesOf();
+    this.title.textContent = this.here(); this.drawSide(); this.drawRows(); this.drawInfo();
+  },
+  keep() {
+    if (!this.folder || this.folder.role !== 'inbox' || this.query || this.filter || this.cat || !this.next) return;
+    Cache.set('post', { folders: this.folders.map(f => ({ ...f })), uids: this.uids, rows: this.rows.slice(0, 40), unread: this.unread, cats: this.catUnread, flagged: this.flagged.count });
+  },
+  async resume() {
+    const run = this.run = {}, known = !!this.folder;
     clearInterval(this.timer);
-    this.timer = setInterval(() => { if (!document.hidden && !this.query && !this.filter && !this.folder.virtual && !this.drag && !this.swipe && !document.querySelector('.menu') && this.listBox.scrollTop < 50) this.load(true).catch(e => console.warn(e.message)); }, 60000);
-    await this.load();
-    this.countAll().catch(e => console.warn(e.message));
-    if (!this.side.isConnected) return;
-    this.ready = true; await this.openWanted();
+    this.timer = setInterval(() => { if (this.folder && !document.hidden && !this.query && !this.filter && !this.folder.virtual && !this.drag && !this.swipe && !document.querySelector('.menu') && this.listBox.scrollTop < 50) this.load(true).catch(e => console.warn(e.message)); }, 60000);
+    if (known) {
+      if (this.listBox.scrollTop < 50 || this.sorting) await this.load(true); else this.badge().catch(e => console.warn(e.message));
+      if (run !== this.run) return;
+      this.ready = true; await this.openWanted();
+      if (Date.now() - this.counted < 300000) return;
+      await this.loadFolders(); if (run !== this.run) return;
+      if (!this.folder.virtual && !this.folders.includes(this.folder)) { this.folder = this.byRole('inbox') || this.folders[0]; await this.load(); }
+      this.drawSide();
+    } else {
+      await this.loadFolders(); if (run !== this.run) return;
+      this.folder = this.byRole('inbox') || this.folders[0]; this.drawSide();
+      await this.load(); if (run !== this.run) return;
+      this.ready = true; await this.openWanted();
+    }
+    this.counted = Date.now(); this.countAll().then(() => this.keep()).catch(e => console.warn(e.message));
   },
   // Mail aus einer angetippten Benachrichtigung.
   async openWanted() {
@@ -54,7 +79,7 @@ const MailView = {
     const m = find();
     if (m) await this.openMail(m); else toast('Diese E-Mail ist nicht mehr im Eingang.');
   },
-  hide() { this.ready = false; this.swipe = null; clearInterval(this.timer); clearTimeout(this.flagTimer); this.token++; closeMenu(); },
+  hide() { this.keep(); this.run = null; this.ready = this.loading = false; this.closeSwipe(true); clearInterval(this.timer); clearTimeout(this.flagTimer); this.token++; closeMenu(); },
   back() { if (!this.picking) return false; this.pick(false); return true; },
   byRole(r) { return this.folders.find(f => f.role === r); },
   label: f => ROLE[f.role] || f.name,
@@ -66,8 +91,9 @@ const MailView = {
     // Vorhandene Objekte weiterverwenden: offene Ansichten und Dialoge vergleichen Ordner per Objekt.
     this.folders = (await Imap.folders()).map(f => { const o = old.find(x => x.raw === f.raw); return o ? Object.assign(o, f) : { ...f, unread: 0 }; });
     this.folders.sort((a, b) => (a.role ? order.indexOf(a.role) : 9) - (b.role ? order.indexOf(b.role) : 9) || a.name.localeCompare(b.name, 'de'));
-    Imap.sources = this.folders.filter(f => f.role !== 'trash' && f.role !== 'junk').map(f => f.raw);
+    Imap.sources = this.sourcesOf();
   },
+  sourcesOf() { return this.folders.filter(f => f.role !== 'trash' && f.role !== 'junk').map(f => f.raw); },
   async countAll() {
     const token = this.side;
     for (const f of this.folders) {
@@ -180,10 +206,13 @@ const MailView = {
       rest = all.slice(n);
     }
     const rows = await Imap.list(folder.raw, uids.slice(0, size));
+    // Nichts unter dem Finger austauschen: warten, bis Wischen, Ziehen oder Menue beendet sind.
+    while (quiet && token === this.token && (this.swipe || this.drag || this.listBox.querySelector('.press') || document.querySelector('.menu'))) await new Promise(r => setTimeout(r, 200));
     if (token !== this.token) return;
+    const same = quiet && this.listBox.querySelector('.mail') && JSON.stringify(rows) === JSON.stringify(this.rows);
     this.uids = uids; this.rows = rows; this.loading = false; this.next = Math.min(size, uids.length); this.sorting = rest.length > 0;
     for (const u of [...this.sel]) if (!rows.some(r => r.uid === u)) this.sel.delete(u);
-    this.drawRows(); this.drawInfo(); this.drawBulk();
+    if (!same) this.drawRows(); this.drawInfo(); this.drawBulk(); this.keep();
     if (rest.length) this.sortRest(rest, cat, token).catch(e => { if (token === this.token) { this.sorting = false; this.drawInfo(); fail(e); } });
     if (folder.virtual) { if (!this.query && !this.filter) { folder.count = uids.length; this.drawSide(); } }
     else if (folder.role !== 'inbox') { const n = (await Imap.search(folder.raw, '', 'UNSEEN')).length; if (token !== this.token) return; folder.unread = n; this.drawInfo(); }
@@ -304,6 +333,7 @@ const MailView = {
   // Langes Druecken: Vorschau der Mail, darunter das Menue. Die Mail gilt dadurch nicht als gelesen.
   peek(m, x, y) {
     if (document.querySelector('.menu')) return;
+    getSelection().removeAllRanges();
     if (this.picking || (this.sel.size > 1 && this.sel.has(m.uid))) return this.context(m, x, y);
     const folder = this.folder, items = this.items([m], folder, true), a = m.from[0] || {}, text = h('div', { class: 'peektext' }, m.preview);
     const card = h('div', { class: 'peekcard' }, h('div', { class: 'sender' }, this.face(a), h('div', {}, h('strong', {}, a.name || a.mail || 'Unbekannt'), h('div', {}, 'An: ' + (m.to.map(t => t.name || t.mail).join(', ') || '–'))), h('time', {}, this.when(m.date))), h('h2', { class: 'subjectline' }, m.subject || 'Kein Betreff'), text);
@@ -677,7 +707,7 @@ const MailView = {
       if (init.to || init.draft) { d.body.focus(); d.getSelection().collapse(d.body.firstChild || d.body, 0); }
     }, { once: true });
     if (!init.to && !init.draft) to.focus();
-    this.contacts = this.contacts || Dav.contacts().then(r => r.cards.map(c => Vcard.read(c)).flatMap(c => c.mails.map(m => `"${c.name.replace(/"/g, '')}" <${m.value}>`)));
-    this.contacts.then(l => known.replaceChildren(...l.map(value => h('option', { value }))), e => { this.contacts = null; console.warn(e.message); });
+    this.contacts = Book.mails();
+    this.contacts.then(l => known.replaceChildren(...l.map(value => h('option', { value }))), e => console.warn(e.message));
   }
 };

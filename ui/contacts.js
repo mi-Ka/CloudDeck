@@ -1,7 +1,7 @@
 'use strict';
 const LABELS = { cell: 'Mobil', iphone: 'iPhone', home: 'Privat', work: 'Arbeit', main: 'Haupt', other: 'Andere', homepage: 'Webseite' };
 const ContactsView = {
-  root: 1, all: [], groups: [], group: null, book: null, current: null, shown: [], sel: new Set(), anchor: null, picking: false, first: localStorage.getItem('kontakte-vorname') !== 'nein',
+  root: 1, all: [], groups: [], group: null, book: null, current: null, shown: [], sel: new Set(), anchor: null, picking: false, data: null, first: localStorage.getItem('kontakte-vorname') !== 'nein',
   async show(app) {
     this.side = h('div', { class: 'rows' }); this.box = h('div', { class: 'rows', role: 'listbox', 'aria-multiselectable': 'true', 'aria-label': 'Kontakte', onkeydown: e => this.keys(e) });
     this.head = h('header', { class: 'tools' }); this.bulk = h('div', { class: 'bulk' });
@@ -10,17 +10,22 @@ const ContactsView = {
     app.replaceChildren(h('nav', { class: 'side', 'aria-label': 'Listen' }, grip('side'), h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), viewMenu(() => this.load())), this.side),
       h('section', { class: 'list' }, grip('list'), this.head, h('div', { class: 'search' }, icon('search'), this.search), this.box, this.bulk), this.detail);
     this.sel.clear(); this.picking = false;
-    pane(1);
-    await this.load();
+    pane(1); this.drawHead(); this.box.replaceChildren(spinner());
+    if (await Book.load()) this.use();
+    await this.resume();
   },
+  // Beim Wechsel hierher nur abgleichen; die Liste steht schon da.
+  async resume() { const seen = this.data; await Book.sync(); if (Book.data !== seen && !this.picking && !document.querySelector('dialog,.menu')) this.use(); },
   hide() { closeMenu(); },
   back() { if (!this.picking) return false; this.pick(false); return true; },
   async load(select) {
-    this.box.replaceChildren(spinner()); this.drawHead();
-    const r = await Dav.contacts(), cards = r.cards.map(c => Vcard.read(c));
+    if (!this.data) this.box.replaceChildren(spinner());
+    await Book.sync(true); this.use(select);
+  },
+  use(select) {
+    const r = this.data = Book.data, cards = r.cards.map(c => Book.read(c));
     this.book = r.book; this.all = cards.filter(c => !c.group); this.groups = cards.filter(c => c.group).sort((a, b) => a.name.localeCompare(b.name, 'de'));
     this.group = this.group && this.groups.find(g => g.item.url === this.group.item.url) || null;
-    MailView.contacts = null; CalendarView.births = null;
     this.sel.clear(); this.picking = false; this.sortAll();
     const c = this.all.find(x => x.item.url === (select || (this.current && this.current.item.url)));
     if (c) this.open(c, !select); else { this.current = null; this.closeDetail(); }
@@ -127,7 +132,7 @@ const ContactsView = {
         c.phones.map(p => row(label(p.label, 'Telefon'), link(p.value, tel(p)))),
         c.mails.map(m => row(label(m.label, 'E-Mail'), link(m.value, () => this.mail(c, m.value)))),
         c.addresses.map(a => row(label(a.label, 'Adresse'), a.value)), c.urls.map(u => row(label(u.label, 'Webseite'), /^https?:/i.test(u.value) ? link(u.value, go(u.value)) : u.value)),
-        c.bday ? row('Geburtstag', /^\d{4}-\d\d-\d\d$/.test(c.bday) ? new Date(c.bday + 'T12:00').toLocaleDateString('de', c.bday.startsWith('1604') ? { day: 'numeric', month: 'long' } : { dateStyle: 'long' }) : c.bday) : null, c.note ? row('Notizen', c.note) : null));
+        c.bday ? row('Geburtstag', (b => b.d ? new Date(b.y || 1604, b.m, b.d, 12).toLocaleDateString('de', b.y ? { dateStyle: 'long' } : { day: 'numeric', month: 'long' }) : c.bday)(Vcard.birth(c))) : null, c.note ? row('Notizen', c.note) : null));
   },
   edit(c) {
     const input = (label, value, type = 'text') => h('input', { type, value: value || '', placeholder: label, 'aria-label': label, class: 'field' });
