@@ -33,10 +33,14 @@ public class Push extends Service {
     /** So oft wird spaetestens nachgesehen; oefter weckt Android ein ruhendes Geraet ohnehin nicht. Mobilfunk trennt stille Verbindungen unbemerkt. */
     private static final long REST = 9 * 60000L;
     private static volatile Push running;
+    private static volatile boolean starting;
+    /** Eigene Sperre: check() haelt die der Klasse, solange der Server antwortet; darauf darf der Hauptthread nie warten. */
+    private static final Object AWAKE = new Object();
     private static PowerManager.WakeLock lock;
     private final Object bell = new Object();
     private volatile Net net;
     private volatile boolean stopped, poked;
+    private boolean shown;
     private Network network;
     private ConnectivityManager.NetworkCallback watcher;
 
@@ -46,11 +50,25 @@ public class Push extends Service {
 
     /** Aus dem Hintergrund verbietet Android den Start manchmal (false); dann prueft der Wecker selbst, siehe Start. */
     static boolean start(Context c) {
-        if (running != null || !wanted(c) || Store.load(c) == null) return true;
-        try { c.startForegroundService(new Intent(c, Push.class)); return true; } catch (IllegalStateException e) { android.util.Log.w("CloudDeck", e); return false; }
+        if (running != null || !wanted(c) || !Store.has(c)) return true;
+        if (App.unstable(c) && !MainActivity.visible) return false;
+        try {
+            starting = true;
+            c.startForegroundService(new Intent(c, Push.class));
+            return true;
+        } catch (IllegalStateException | SecurityException e) {
+            starting = false;
+            android.util.Log.w("CloudDeck", e);
+            return false;
+        }
     }
 
-    static void stop(Context c) { running = null; c.getSystemService(AlarmManager.class).cancel(alarm(c)); c.stopService(new Intent(c, Push.class)); }
+    static void stop(Context c) {
+        running = null;
+        c.getSystemService(AlarmManager.class).cancel(alarm(c));
+        // Beendet man einen Dienst, bevor er sich angemeldet hat, laesst Android die App abstuerzen. Dann beendet er sich gleich selbst.
+        if (!starting) c.stopService(new Intent(c, Push.class));
+    }
 
     static void forget(Context c) {
         Store.prefs(c).edit().remove("push-folge").remove("push-letzte").apply();
@@ -64,7 +82,12 @@ public class Push extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        // Als Allererstes: Meldet sich der Dienst nicht binnen Sekunden an, laesst Android die App abstuerzen.
+        try { startForeground(ID, waiting()); shown = true; } catch (RuntimeException e) { android.util.Log.w("CloudDeck", e); }
+        starting = false;
+        if (!shown || !wanted(this) || !Store.has(this)) { stopSelf(); return; }
         running = this;
+        tidy(this);
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
         watcher = new ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(Network n) {
@@ -81,7 +104,8 @@ public class Push extends Service {
 
     @Override
     public int onStartCommand(Intent i, int flags, int id) {
-        try { startForeground(ID, waiting()); tidy(this); } catch (IllegalStateException e) { stopSelf(); return START_NOT_STICKY; } // onDestroy stellt den Wecker
+        if (watcher == null) return START_NOT_STICKY; // onDestroy stellt den Wecker
+        try { startForeground(ID, waiting()); } catch (RuntimeException e) { android.util.Log.w("CloudDeck", e); } // Android erwartet das nach jedem Start
         return START_STICKY;
     }
 
@@ -89,9 +113,9 @@ public class Push extends Service {
     public void onDestroy() {
         stopped = true;
         if (running == this) running = null;
-        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(watcher);
+        if (watcher != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(watcher);
         // Beendet Android den Dienst, holt ihn der Wecker zurueck.
-        if (wanted(this) && Store.load(this) != null) ring(this, 60000); else getSystemService(AlarmManager.class).cancel(alarm(this));
+        if (wanted(this) && Store.has(this)) ring(this, 60000); else getSystemService(AlarmManager.class).cancel(alarm(this));
         Net n = net;
         wake();
         if (n != null) new Thread(n::kill).start();
@@ -169,7 +193,7 @@ public class Push extends Service {
                 trouble(this, e);
                 drop(n);
                 wait = 30 * 60000L; // Passwort widerrufen oder Apple gestoert: nicht dauernd anklopfen
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException | RuntimeException | StackOverflowError e) {
                 if (!stopped) trouble(this, e);
                 drop(n);
                 wait = pause;
@@ -201,15 +225,15 @@ public class Push extends Service {
         am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarm(c));
     }
 
-    private static synchronized void hold(Context c) {
+    private static void hold(Context c) { synchronized (AWAKE) {
         if (lock == null) {
             lock = c.getApplicationContext().getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CloudDeck:mail");
             lock.setReferenceCounted(false);
         }
         lock.acquire(60000);
-    }
+    } }
 
-    private static synchronized void release() { if (lock != null && lock.isHeld()) lock.release(); }
+    private static void release() { synchronized (AWAKE) { if (lock != null && lock.isHeld()) lock.release(); } }
 
     /** Nach Neustart, nach einem Update und beim Wecker. */
     public static class Start extends BroadcastReceiver {
@@ -220,21 +244,22 @@ public class Push extends Service {
             // Der Dienst darf gerade nicht laufen: einmal selbst nachsehen und den naechsten Wecker stellen.
             ring(c, REST);
             Net.Account a = Store.load(c);
+            if (a == null) return;
             PendingResult done = goAsync();
             new Thread(() -> {
                 Net net = new Net(a);
                 Thread late = new Thread(() -> { SystemClock.sleep(25000); net.kill(); }); // nach 60 Sekunden bricht Android ab
                 late.setDaemon(true);
                 late.start();
-                try { check(c, net); } catch (IOException | RuntimeException e) { trouble(c, e); } finally { net.kill(); done.finish(); }
+                try { check(c, net); } catch (IOException | RuntimeException | StackOverflowError e) { trouble(c, e); } finally { net.kill(); done.finish(); }
             }).start();
         }
     }
 
     // ----- Zustand fuer die Einstellungen -----
-    private static void trouble(Context c, Exception e) {
+    private static void trouble(Context c, Throwable e) {
         android.util.Log.w("CloudDeck", e);
-        Store.prefs(c).edit().putString("push-fehler", e instanceof Net.LoginException ? "Apple hat die Anmeldung abgelehnt" : "keine Verbindung").apply();
+        Store.prefs(c).edit().putString("push-fehler", e instanceof Net.LoginException ? "Apple hat die Anmeldung abgelehnt" : e instanceof IOException ? "keine Verbindung" : String.valueOf(e)).apply();
     }
 
     static long checked(Context c) { return Store.prefs(c).getLong("push-geprueft", 0); }

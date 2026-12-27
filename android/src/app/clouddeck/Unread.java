@@ -39,7 +39,8 @@ public class Unread extends JobService {
                 Push.check(this, net);
             } catch (Net.LoginException e) {
                 // Passwort widerrufen: nicht weiter versuchen, die App fragt beim Oeffnen neu.
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException | StackOverflowError e) {
+                android.util.Log.w("CloudDeck", e);
                 retry = true;
             } finally {
                 net.close();

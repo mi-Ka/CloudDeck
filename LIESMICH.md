@@ -22,6 +22,7 @@ iCloud als eigene App für Windows und Android. Kein Apple-Produkt.
 - **Meldung mit Absender, Betreff und Textanfang:** ein- und ausschalten unter Zahnrad > „Einstellungen“ > „Mitteilungen“. Antippen öffnet die Mail.
   - Android: CloudDeck hält eine Verbindung zu Apples Mailserver offen und meldet neue Mails meist sofort, sonst etwa jede Minute.
     Beendet Android die App im Hintergrund, sieht sie etwa alle 10 Minuten nach. Unter „Mitteilungen“ steht, wann zuletzt geprüft wurde.
+    Nach einem Absturz liegt dort auch ein Fehlerbericht. Er bleibt auf dem Gerät, bis du ihn selbst kopierst.
     Gemeldet wird jede Mail nur einmal, wenn sie eintrifft. Android verlangt für die Verbindung einen Dauerhinweis („Wartet auf neue E-Mails“).
     Er lässt sich unter „Mitteilungen“ ausblenden; die Meldungen kommen trotzdem.
     Beim ersten Öffnen „im Hintergrund laufen“ erlauben, sonst kommen Meldungen bei ausgeschaltetem Bildschirm später.

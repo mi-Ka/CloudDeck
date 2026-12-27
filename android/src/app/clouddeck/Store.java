@@ -48,19 +48,30 @@ final class Store {
         prefs(c).edit().putString(KEY, b.encodeToString(cipher.getIV()) + ":" + b.encodeToString(data)).apply();
     }
 
+    static boolean has(Context c) { return prefs(c).contains(KEY); }
+
+    /** null: kein Konto, oder der Keystore gibt den Schluessel gerade nicht her (dann ist has() trotzdem wahr). */
     static Net.Account load(Context c) {
         String s = prefs(c).getString(KEY, null);
         if (s == null) return null;
+        for (int n = 0; n < 3; n++) {
+            Net.Account a = open(s);
+            if (a != null) return a;
+            android.os.SystemClock.sleep(100); // nach dem Aufwachen antwortet der Keystore manchmal erst beim zweiten Mal
+        }
+        return null;
+    }
+
+    private static Net.Account open(String s) {
         try {
             String[] p = s.split(":");
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, Base64.getDecoder().decode(p[0])));
             String[] f = new String(cipher.doFinal(Base64.getDecoder().decode(p[1])), StandardCharsets.UTF_8).split("\n", -1);
             return new Net.Account(f[0], f[1], f[2], f[3]);
-        } catch (GeneralSecurityException e) {
-            return null; // Schluessel verloren: neu verbinden
         } catch (Exception e) {
-            throw new IllegalStateException(e);
+            android.util.Log.w("CloudDeck", e);
+            return null; // Schluessel verloren: neu verbinden
         }
     }
 
