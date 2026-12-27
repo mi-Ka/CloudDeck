@@ -6,6 +6,7 @@ import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -22,6 +23,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -46,7 +48,7 @@ import org.json.JSONException;
 
 /** Zeigt das originale iCloud.com; Cookies bleiben dauerhaft im privaten App-Speicher. */
 public class MainActivity extends Activity {
-    private static final int PICK_FILE = 1;
+    private static final int PICK_FILE = 1, LOCATE = 3;
     private static final String[] NAMES = {"Mail", "Kalender", "Kontakte", "Fotos", "Drive", "Notizen",
             "Erinnerungen", "Wo ist?", "Pages", "Numbers", "Keynote", "Startseite", "Karten"};
     private static final String[] PATHS = {"mail/", "calendar/", "contacts/", "photos/", "iclouddrive/", "notes/",
@@ -74,6 +76,10 @@ public class MainActivity extends Activity {
         @Override public void run() { bridge.poll(); timer.postDelayed(this, 60000); }
     };
     private ValueCallback<Uri[]> fileCallback;
+    /** Karten wartet auf die Freigabe des Standorts. */
+    private GeolocationPermissions.Callback located;
+    private String locatedFor;
+    private boolean locate;
     private boolean dark;
 
     @Override
@@ -137,8 +143,37 @@ public class MainActivity extends Activity {
             }
             return true;
         }
-    
+
+        @Override
+        public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+            Uri from = Uri.parse(origin);
+            if (!"https".equals(from.getScheme()) || !"maps.apple.com".equals(from.getHost())) { callback.invoke(origin, false, false); return; }
+            if (mayLocate()) { callback.invoke(origin, true, false); return; }
+            if (located != null) located.invoke(origin, false, false);
+            located = callback;
+            locatedFor = origin;
+            requestPermissions(new String[]{"android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"}, LOCATE);
+        }
+
+        @Override
+        public void onGeolocationPermissionsHidePrompt() { located = null; }
     };
+
+    private boolean mayLocate() {
+        return checkSelfPermission("android.permission.ACCESS_FINE_LOCATION") == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission("android.permission.ACCESS_COARSE_LOCATION") == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        super.onRequestPermissionsResult(request, names, results);
+        if (request != LOCATE) return;
+        boolean ok = mayLocate();
+        Store.prefs(this).edit().putBoolean("standort-gefragt", true).apply();
+        if (located != null) located.invoke(locatedFor, ok, false);
+        located = null;
+        if (!ok) toast("Ohne Standort zeigt Karten nicht, wo du bist. Erlauben: Android-Einstellungen > Apps > CloudDeck > Berechtigungen > Standort.");
+    }
 
     private void setUpWeb() {
         WebSettings s = web.getSettings();
@@ -201,6 +236,11 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 view.evaluateJavascript(clickNote(), null);
+                // Karten beginnt beim eigenen Standort; nach einem Nein fragt nur noch der Pfeil auf der Karte.
+                if (locate && url.startsWith(MAPS_WEB)) {
+                    locate = false;
+                    if (mayLocate() || !Store.prefs(MainActivity.this).getBoolean("standort-gefragt", false)) view.evaluateJavascript(asset("karten.js"), null);
+                }
                 CookieManager.getInstance().flush();
             }
 
@@ -346,14 +386,18 @@ public class MainActivity extends Activity {
     private String note;
     /** Merkt sich auf der iCloud-Startseite die zuletzt angetippte Mail oder den Knopf für etwas Neues. */
     private String clickNote() {
-        if (note != null) return note;
-        try (InputStream in = getAssets().open("icloud.js")) {
+        if (note == null) note = asset("icloud.js");
+        return note;
+    }
+
+    private String asset(String name) {
+        try (InputStream in = getAssets().open(name)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] part = new byte[4096];
             for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
-            return note = out.toString("UTF-8");
+            return out.toString("UTF-8");
         } catch (IOException e) {
-            return note = "";
+            return "";
         }
     }
 
@@ -417,6 +461,7 @@ public class MainActivity extends Activity {
         boolean own = index < LOCAL.length;
         local.setVisibility(own ? View.VISIBLE : View.GONE);
         web.setVisibility(own ? View.GONE : View.VISIBLE);
+        locate = index == MAPS;
         if (!own) { online = null; web.loadUrl(index == MAPS ? MAPS_WEB : WEB + PATHS[index]); }
         else if (localLoaded) local.evaluateJavascript("location.hash='" + LOCAL[index] + "'", null);
         else { localLoaded = true; local.loadUrl(ORIGIN + "index.html#" + LOCAL[index]); }

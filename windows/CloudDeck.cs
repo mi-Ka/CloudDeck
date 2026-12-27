@@ -460,6 +460,21 @@ namespace CloudDeck
                     view.CoreWebView2.WebMessageReceived += bridge.Receive;
                 }
                 string target = svc.Next ?? svc.Url; svc.Next = null;
+                if (svc.Name == "Karten")
+                {
+                    string locate = File.ReadAllText(Path.Combine(Application.StartupPath, "ui", "karten.js"));
+                    bool start = false;
+                    // Ohne gesuchten Ort beginnt die Karte beim eigenen Standort; WebView2 fragt vorher um Erlaubnis.
+                    view.CoreWebView2.NavigationStarting += delegate(object o, CoreWebView2NavigationStartingEventArgs e) { start = e.Uri == Maps; };
+                    view.CoreWebView2.NavigationCompleted += delegate(object o, CoreWebView2NavigationCompletedEventArgs e) { if (start && e.IsSuccess) view.CoreWebView2.ExecuteScriptAsync(locate); };
+#if TEST
+                    view.CoreWebView2.PermissionRequested += delegate(object o, CoreWebView2PermissionRequestedEventArgs e)
+                    {
+                        File.AppendAllText(Path.Combine(dataDir, "erlaubnis.log"), e.PermissionKind + " " + e.Uri + "\n");
+                        e.State = CoreWebView2PermissionState.Deny; e.SavesInProfile = false;
+                    };
+#endif
+                }
                 view.CoreWebView2.Navigate(target);
             }
             catch (Exception ex)
