@@ -42,6 +42,8 @@ als `CloudDeck-<versionCode>.apk` an ein neues GitHub-Release hängen.
 - **Menü:** Rechtsklick, auf Handy und Tablet lange drücken.
 - **Wischen (Handy und Tablet):** nach links für „Löschen“, „Markieren“ und „Mehr“, nach rechts für „Gelesen“ oder „Ungelesen“.
   Ganz durchziehen löscht oder markiert sofort. Lange drücken zeigt eine Vorschau der Mail mit Menü.
+- **Bilder in Mails** laden automatisch; abschalten unter Zahnrad > „Einstellungen“ > „Ansicht“. Absender können dadurch erkennen, dass du
+  ihre Mail geöffnet hast. Im Spam-Ordner bleiben Bilder blockiert.
 - **Verschieben:** Mails mit der Maus auf einen Ordner ziehen oder „Bewegen“ wählen. Einzelne Termine lassen sich auf einen anderen Tag oder eine andere Uhrzeit ziehen.
 - **Tasten in der Mail-Liste:** Pfeile blättern, `Entf` bewegt in den Papierkorb, `Esc` hebt die Auswahl auf.
 - **Neuer Termin:** Doppelklick in den Kalender, auf Handy und Tablet `+`.

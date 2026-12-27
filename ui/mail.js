@@ -248,76 +248,59 @@ const MailView = {
   },
   // ----- Gesten auf Handy und Tablet, nach dem Vorbild von Apples Mail-App -----
   gestures(el, m) {
-    let t = null, timer, ended = -1e9;
-    const hold = () => { clearTimeout(timer); if (!t || t.mode) return; t.mode = 'held'; this.peek(m, t.x, t.y); };
+    let t = null, timer, lift, ended = -1e9;
+    const still = () => { clearTimeout(timer); clearTimeout(lift); el.classList.remove('press', 'lift'); };
+    const hold = () => { if (!t || t.mode) return; still(); t.mode = 'held'; this.peek(m, t.x, t.y); };
     const end = (e, cancelled) => {
-      clearTimeout(timer); if (!t) return;
-      const mode = t.mode; t = null;
+      still(); if (!t) return;
+      const mode = t.mode, s = this.swipe; t = null;
       if (mode && mode !== 'scroll') { ended = performance.now(); if (e.cancelable) e.preventDefault(); }
-      if (mode === 'swipe') cancelled ? this.closeSwipe() : this.settleSwipe();
+      if (mode !== 'swipe' || !s) return;
+      if (cancelled) s.close(); else if (s.release(e.timeStamp)) guard(s.actions[0].run)();
     };
     el.addEventListener('touchstart', e => {
-      clearTimeout(timer);
+      still();
       if (e.touches.length > 1) { if (t && t.mode === 'swipe') this.closeSwipe(); t = null; return; }
-      const { clientX: x, clientY: y } = e.touches[0], s = this.swipe;
-      t = { x, y, base: s && s.el === el ? s.x : 0, mode: '' };
-      if (s && (s.busy || s.el !== el)) { if (!s.busy) this.closeSwipe(); t.mode = 'dead'; } else if (!s) timer = setTimeout(hold, 500);
+      const { clientX: x, clientY: y } = e.touches[0]; let s = this.swipe;
+      if (s && s.el !== el && s.closing) { s.destroy(); s = null; }
+      t = { x, y, base: s && s.el === el && !s.busy ? s.grab() : 0, mode: '' };
+      if (s && (s.busy || s.el !== el)) { if (!s.busy) s.close(); t.mode = 'dead'; } else if (!s) { lift = setTimeout(() => el.classList.add('press'), 70); timer = setTimeout(hold, 500); }
     }, { passive: true });
     el.addEventListener('touchmove', e => {
       if (!t) return;
       const dx = e.touches[0].clientX - t.x, dy = e.touches[0].clientY - t.y;
       if (!t.mode) {
-        if (Math.hypot(dx, dy) < 8) return;
-        clearTimeout(timer); t.mode = Math.abs(dx) > Math.abs(dy) && !this.picking ? 'swipe' : 'scroll';
+        if (Math.hypot(dx, dy) < 7) return;
+        still(); t.mode = Math.abs(dx) > Math.abs(dy) && !this.picking ? 'swipe' : 'scroll';
+        t.slop = Math.sign(dx) * 7; // ohne Sprung beim Loslaufen
         if (t.mode === 'scroll') this.closeSwipe();
       }
-      if (t.mode === 'swipe') this.drawSwipe(el, m, t.base + dx);
+      if (t.mode === 'swipe') this.drawSwipe(el, m, t.base + dx - t.slop, e.timeStamp);
     }, { passive: true });
-    el.addEventListener('touchend', e => { if (t && !t.mode && t.base) { t.mode = 'dead'; this.closeSwipe(); } end(e); });
+    el.addEventListener('touchend', e => { if (t && !t.mode && this.swipe) { t.mode = 'dead'; this.closeSwipe(); } end(e); });
     el.addEventListener('touchcancel', e => end(e, true));
     el.addEventListener('contextmenu', e => { e.preventDefault(); if (t) hold(); else if (performance.now() - ended > 700) this.context(m, e.clientX, e.clientY); });
   },
-  drawSwipe(el, m, x) {
-    const side = x < 0 ? 'left' : 'right', wide = this.listBox.clientWidth;
-    let s = this.swipe;
-    if (!s || s.el !== el || s.side !== side) {
-      if (s) this.closeSwipe(true);
-      const folder = this.folder, act = (cls, sign, text, label, run) => h('button', { type: 'button', class: cls, 'aria-label': label, onclick: guard(() => run()) }, h('i', {}, icon(sign)), h('span', {}, text));
-      const mark = (flag, key) => () => { this.closeSwipe(true); return this.mark([m], folder, flag, key, !m[key]); };
-      const main = side === 'right' ? mark('\\Seen', 'seen') : async () => {
-        const mine = this.swipe; mine.busy = true; this.moveSwipe(-wide, true);
-        try { await this.trash([m], folder); } finally { if (this.swipe === mine) this.closeSwipe(!el.isConnected); }
+  drawSwipe(el, m, x, time) {
+    const sign = x < 0 ? -1 : 1; let s = this.swipe;
+    if (!s || s.el !== el || s.sign !== sign) {
+      if (s) s.destroy();
+      const folder = this.folder, close = () => this.swipe ? this.swipe.close() : null;
+      const mark = (flag, key) => async () => { await close(); await this.mark([m], folder, flag, key, !m[key]); };
+      const kill = async () => {
+        if (folder.role === 'trash') { close(); return this.trash([m], folder); } // fragt erst nach
+        const mine = this.swipe; await mine.leave(); mine.destroy(); if (el.isConnected) collapseRow(el);
+        try { await this.trash([m], folder); } catch (e) { if (folder === this.folder) this.drawRows(); throw e; }
       };
-      const bar = h('div', { class: 'swipe to-' + side }, side === 'right' ? act('seen', m.seen ? 'unread' : 'read', m.seen ? 'Ungelesen' : 'Gelesen', m.seen ? 'Als ungelesen markieren' : 'Als gelesen markieren', main) : [
-        act('more', 'more', 'Mehr', 'Mehr', () => { const r = el.getBoundingClientRect(); this.closeSwipe(); this.context(m, innerWidth, r.top + 20); }),
-        act('flag', 'flag', m.flagged ? 'Aufheben' : 'Markieren', m.flagged ? 'Markierung entfernen' : 'Markieren', mark('\\Flagged', 'flagged')),
-        act('kill', 'trash', 'Löschen', folder.role === 'trash' ? 'Endgültig löschen' : 'In Papierkorb bewegen', main)]);
-      bar.style.top = el.offsetTop + 'px'; bar.style.height = el.offsetHeight + 'px';
-      this.listBox.append(bar); el.classList.add('swiped');
-      s = this.swipe = { el, bar, side, main, x: 0, open: side === 'right' ? 88 : 218, was: false };
+      s = this.swipe = new Swipe(this.listBox, el, sign, sign > 0 ? [{ kind: 'seen', icon: m.seen ? 'unread' : 'read', text: m.seen ? 'Ungelesen' : 'Gelesen', label: m.seen ? 'Als ungelesen markieren' : 'Als gelesen markieren', run: mark('\\Seen', 'seen') }] : [
+        { kind: 'kill', icon: 'trash', text: 'Löschen', label: folder.role === 'trash' ? 'Endgültig löschen' : 'In Papierkorb bewegen', run: kill },
+        { kind: 'flag', icon: 'flag', text: m.flagged ? 'Aufheben' : 'Markieren', label: m.flagged ? 'Markierung entfernen' : 'Markieren', run: mark('\\Flagged', 'flagged') },
+        { kind: 'more', icon: 'more', text: 'Mehr', label: 'Mehr', run: () => { const r = this.listBox.getBoundingClientRect(); close(); this.context(m, r.right, el.getBoundingClientRect().top + 20); } }], x => { if (this.swipe === x) this.swipe = null; });
+      s.dragging = true;
     }
-    this.moveSwipe(x);
+    s.move(x, time);
   },
-  moveSwipe(x, glide) {
-    const s = this.swipe, wide = this.listBox.clientWidth;
-    s.x = x; s.full = Math.abs(x) > Math.max(s.open + 40, wide * .6);
-    for (const e of [s.el, s.bar]) e.classList.toggle('glide', !!glide);
-    s.el.style.transform = `translateX(${x}px)`; s.bar.style.width = Math.abs(x) + 'px'; s.bar.classList.toggle('full', s.full);
-  },
-  settleSwipe() {
-    const s = this.swipe; if (!s) return;
-    const far = Math.abs(s.x);
-    if (s.full) return guard(s.main)();
-    if (far < (s.was ? s.open - 30 : 50)) return this.closeSwipe();
-    s.was = true; this.moveSwipe(s.side === 'left' ? -s.open : s.open, true);
-  },
-  closeSwipe(now) {
-    const s = this.swipe; if (!s) return;
-    if (!now) this.moveSwipe(0, true);
-    this.swipe = null;
-    const done = () => { s.bar.remove(); if (this.swipe && this.swipe.el === s.el) return; s.el.classList.remove('swiped', 'glide'); s.el.style.transform = ''; };
-    if (now) done(); else setTimeout(done, 240);
-  },
+  closeSwipe(now) { const s = this.swipe; if (s && now) s.destroy(); else if (s && !s.busy) s.close(); },
   // Langes Druecken: Vorschau der Mail, darunter das Menue. Die Mail gilt dadurch nicht als gelesen.
   peek(m, x, y) {
     if (document.querySelector('.menu')) return;
@@ -328,17 +311,28 @@ const MailView = {
     const back = h('div', { class: 'peek' + (flat ? ' beside' : ''), onclick: e => { const open = card.contains(e.target); closeMenu(); if (open) guard(() => this.click(m, e))(); } }, card);
     document.body.append(back);
     openMenu(flat ? innerWidth : card.offsetLeft, flat ? 12 : innerHeight, [items.slice(0, 3), ...items.slice(3)], '', back);
-    const menu = document.querySelector('.menu'), close = menu.close;
+    const menu = document.querySelector('.menu'), close = menu.close, calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
     card.style.height = (flat ? innerHeight - 24 : menu.offsetTop - card.offsetTop - 10) + 'px';
-    menu.close = () => { close(); back.remove(); };
+    // Karte und Menue federn aus der gedrueckten Zeile heraus und beim Schliessen dorthin zurueck.
+    const spot = card.getBoundingClientRect(), from = [{ transform: 'scale(.9)', opacity: 0 }, { transform: 'none', opacity: 1 }], how = { duration: 380, easing: 'linear(0,.13,.36,.57,.73,.84,.91,.95,.975,.99,1)' };
+    card.style.transformOrigin = `${x - spot.left}px ${y - spot.top}px`; menu.style.transformOrigin = '20% 0';
+    if (!calm) { back.animate([{ backgroundColor: '#0000' }, {}], { duration: 220 }); card.animate(from, how); menu.animate([{ transform: 'translateY(-24px) scale(.8)', opacity: 0 }, from[1]], how); }
+    menu.close = () => {
+      close(); if (back.classList.contains('out')) return;
+      const ghost = menu.cloneNode(true); ghost.close = () => ghost.remove(); ghost.inert = true; ghost.classList.add('ghostmenu');
+      back.classList.add('out'); back.append(ghost); const over = () => back.remove();
+      if (calm) return over();
+      card.animate(from.slice().reverse(), { duration: 170, easing: 'ease-in', fill: 'forwards' }); back.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, fill: 'forwards' }).onfinish = over; setTimeout(over, 400);
+    };
     Imap.message(folder.raw, m.uid).then(msg => {
       if (!back.isConnected) return;
       const frame = h('iframe', { class: 'body', title: 'Vorschau', tabindex: '-1' });
-      frame.setAttribute('sandbox', ''); frame.srcdoc = this.clean(msg.html !== null ? msg.html : textToHtml(msg.text || ''), msg.files, false);
+      frame.setAttribute('sandbox', ''); frame.srcdoc = this.clean(msg.html !== null ? msg.html : textToHtml(msg.text || ''), msg.files, this.images(folder));
       text.replaceWith(frame);
     }).catch(e => console.warn(e.message)); // der Textanfang bleibt stehen
   },
   drawRows() {
+    this.closeSwipe(true);
     const focus = this.listBox.contains(document.activeElement), top = this.listBox.scrollTop;
     this.listBox.replaceChildren(...(this.rows.length ? this.rows.map(r => this.row(r)) : [this.sorting ? spinner() : empty(this.query || this.filter ? 'Keine Treffer' : 'Keine E-Mails')]));
     this.listBox.scrollTop = top;
@@ -346,7 +340,7 @@ const MailView = {
   },
   rowEl(uid) { return this.listBox.querySelector(`[data-uid="${uid}"]`); },
   focusRow(uid) { const e = this.rowEl(uid); if (e) { e.tabIndex = 0; e.focus({ preventScroll: true }); e.scrollIntoView({ block: 'nearest' }); } },
-  redraw(m) { const old = this.rowEl(m.uid), r = this.rows.find(x => x.uid === m.uid); if (old && r) { const focus = old === document.activeElement; const e = this.row(r); old.replaceWith(e); if (focus) e.focus({ preventScroll: true }); } },
+  redraw(m) { const old = this.rowEl(m.uid), r = this.rows.find(x => x.uid === m.uid); if (old && r) { if (this.swipe && this.swipe.el === old) this.swipe.destroy(); const focus = old === document.activeElement; const e = this.row(r); old.replaceWith(e); if (focus) e.focus({ preventScroll: true }); } },
 
   // ----- Auswahl -----
   selected() { return this.rows.filter(r => this.sel.has(r.uid)); },
@@ -450,6 +444,8 @@ const MailView = {
   },
 
   // ----- Aktionen: immer eine Liste von Nachrichten aus einem Ordner -----
+  // Im Spam-Ordner bleiben Bilder immer blockiert: Sie wuerden dem Absender bestaetigen, dass es die Adresse gibt.
+  images: folder => folder.role !== 'junk' && Pref.get('mail-bilder', true),
   async openMail(m) {
     const folder = this.folder;
     if (folder.role === 'drafts') return this.openDraft(m, folder);
@@ -459,7 +455,7 @@ const MailView = {
     try { msg = await Imap.message(folder.raw, m.uid); } catch (e) { if (this.current && this.current.uid === m.uid) this.detail.replaceChildren(this.toolbar([]), empty(e.message)); throw e; }
     if (!this.current || this.current.uid !== m.uid || this.current.folder !== folder) return;
     this.current.msg = msg;
-    this.render(m, msg, false);
+    this.render(m, msg, this.images(folder));
     if (!m.seen) await this.mark([m], folder, '\\Seen', 'seen', true);
   },
   async reply(m, folder, kind) {
@@ -482,10 +478,11 @@ const MailView = {
     this.next -= this.uids.slice(0, this.next).filter(u => had.has(u)).length;
     this.uids = this.uids.filter(u => !had.has(u)); this.rows = this.rows.filter(r => !had.has(r.uid));
     for (const u of uids) { this.sel.delete(u); const e = this.rowEl(u); if (e) e.remove(); }
-    if (had.has(this.anchor)) { const n = this.rows[Math.min(Math.max(i, 0), this.rows.length - 1)]; this.anchor = n ? n.uid : null; }
+    const lost = had.has(this.anchor);
+    if (lost) { const n = this.rows[Math.min(Math.max(i, 0), this.rows.length - 1)]; this.anchor = n ? n.uid : null; }
     if (!this.current || had.has(this.current.uid)) { this.current = null; this.drawMany(); pane(1); }
     if (this.picking) this.picking = false;
-    this.drawSel(); if (focus && this.anchor !== null) this.focusRow(this.anchor);
+    this.drawSel(); if (focus && lost && this.anchor !== null) this.focusRow(this.anchor);
     if (!this.rows.length) { if (this.uids.length) this.load(true).catch(fail); else this.drawRows(); } else if (this.listBox.scrollHeight <= this.listBox.clientHeight + 400) this.more();
     this.drawInfo();
   },
@@ -515,8 +512,12 @@ const MailView = {
     // Ohne allow-scripts laeuft in E-Mails niemals Code; same-origin nur, um Hoehe und Links zu lesen.
     frame.setAttribute('sandbox', 'allow-same-origin');
     const fit = () => { const d = frame.contentDocument; if (d && d.body) { frame.style.height = '0'; frame.style.height = Math.max(d.documentElement.scrollHeight, d.body.scrollHeight) + 4 + 'px'; } };
-    frame.addEventListener('load', () => {
+    // Links und Hoehe gelten, sobald der Text da ist; „load“ kaeme erst nach dem letzten (womoeglich langsamen) Bild.
+    let wired = null;
+    const wire = () => {
       const d = frame.contentDocument;
+      if (!d || d === wired || d.URL !== 'about:srcdoc' || d.readyState === 'loading') return;
+      wired = d;
       d.addEventListener('click', e => {
         const a = e.target.closest && e.target.closest('a[href],area[href]');
         if (!a) return;
@@ -525,9 +526,12 @@ const MailView = {
         if (/^mailto:/i.test(url)) { const u = new URL(url); this.compose({ to: decodeURIComponent(u.pathname), subject: u.searchParams.get('subject') || '' }); }
         else if (/^https?:/i.test(url)) Native.call('open', { url }).catch(fail);
       });
-      d.addEventListener('load', fit, true);
+      d.addEventListener('load', fit, true); d.addEventListener('error', fit, true);
       fit();
-    });
+    };
+    frame.addEventListener('load', () => { wire(); fit(); });
+    const watch = n => { wire(); if (!wired && n) setTimeout(watch, 30, n - 1); };
+    setTimeout(watch, 0, 300);
     frame.srcdoc = this.clean(html, msg.files, remote);
     const sender = from[0] || {}, more = h('div', { class: 'details', hidden: true }, h('div', {}, 'Von: ' + names(from)), h('div', {}, 'An: ' + (names(to) || '–')), cc.length ? h('div', {}, 'Kopie: ' + names(cc)) : null, h('div', {}, m.date.toLocaleString('de', { dateStyle: 'full', timeStyle: 'short' })));
     const short = l => l.map(a => a.name || a.mail).join(', ');

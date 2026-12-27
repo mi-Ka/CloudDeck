@@ -16,6 +16,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -353,7 +354,7 @@ public class MainActivity extends Activity {
         top.addView(image, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
         if (icon == R.drawable.ic_mail) {
             count = new TextView(this);
-            count.setTextSize(11);
+            count.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11); // waechst nicht mit der Schriftgroesse, sonst passt sie nicht
             count.setTextColor(0xFFFFFFFF);
             count.setTypeface(Typeface.DEFAULT_BOLD);
             count.setGravity(Gravity.CENTER);
@@ -365,11 +366,11 @@ public class MainActivity extends Activity {
             red.setCornerRadius(dp(9));
             count.setBackground(red);
             count.setVisibility(View.GONE);
-            FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(17), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            at.leftMargin = dp(26);
+            FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(17), Gravity.TOP | Gravity.LEFT);
+            at.leftMargin = dp(37); // rechte obere Ecke des Symbols; Platz bis „99+“
             top.addView(count, at);
         }
-        box.addView(top, dp(64), dp(28));
+        box.addView(top, dp(72), dp(28));
         TextView text = new TextView(this);
         text.setText(name);
         text.setTextSize(11);
