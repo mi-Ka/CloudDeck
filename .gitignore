@@ -1,0 +1,7 @@
+CloudDeck-Windows/
+*.apk
+windows/lib/
+*.keystore
+*.pass
+konto.bin
+Profil/

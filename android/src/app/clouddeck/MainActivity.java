@@ -1,0 +1,426 @@
+package app.clouddeck;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebStorage;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.IOException;
+
+/** Zeigt das originale iCloud.com; Cookies bleiben dauerhaft im privaten App-Speicher. */
+public class MainActivity extends Activity {
+    private static final int PICK_FILE = 1;
+    private static final String[] NAMES = {"Mail", "Kalender", "Kontakte", "Fotos", "Drive", "Notizen",
+            "Erinnerungen", "Wo ist?", "Pages", "Numbers", "Keynote", "Startseite"};
+    private static final String[] PATHS = {"mail/", "calendar/", "contacts/", "photos/", "iclouddrive/", "notes/",
+            "reminders/", "find/", "pages/", "numbers/", "keynote/", ""};
+    /** Die ersten drei laufen in der eigenen Oberflaeche mit App-Passwort. */
+    private static final String[] LOCAL = {"mail", "calendar", "contacts"};
+    private static final String ORIGIN = "https://clouddeck.example/";
+    private static final String WEB = "https://www.icloud.com/";
+    private static final int[] ICONS = {R.drawable.ic_mail, R.drawable.ic_kalender, R.drawable.ic_kontakte, R.drawable.ic_fotos};
+    private static final String[] OWN_HOSTS = {"icloud.com", "apple.com", "icloud-content.com", "icloud.com.cn", "apple.com.cn"};
+
+    private final LinearLayout[] tabs = new LinearLayout[ICONS.length + 1];
+    static volatile boolean visible;
+    private WebView web, local;
+    private TextView count;
+    private Bridge bridge;
+    private boolean localLoaded;
+    private final Handler timer = new Handler(Looper.getMainLooper());
+    private final Runnable tick = new Runnable() {
+        @Override public void run() { bridge.poll(); timer.postDelayed(this, 60000); }
+    };
+    private ValueCallback<Uri[]> fileCallback;
+    private boolean dark;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        int bar = dark ? 0xFF1C1C1E : 0xFFF2F2F7;
+        getWindow().setStatusBarColor(bar);
+        getWindow().setNavigationBarColor(bar);
+        if (!dark) getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(bar);
+        FrameLayout pages = new FrameLayout(this);
+        web = new WebView(this);
+        local = new WebView(this);
+        local.setBackgroundColor(bar);
+        pages.addView(web);
+        pages.addView(local);
+        root.addView(pages, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        LinearLayout nav = new LinearLayout(this);
+        for (int i = 0; i < tabs.length; i++) {
+            final int index = i;
+            boolean more = i == ICONS.length;
+            tabs[i] = tab(more ? "Mehr" : NAMES[i], more ? R.drawable.ic_mehr : ICONS[i]);
+            tabs[i].setOnClickListener(v -> { if (more) showMore(v); else open(index); });
+            nav.addView(tabs[i], new LinearLayout.LayoutParams(0, dp(56), 1));
+        }
+        root.addView(nav);
+        setContentView(root);
+
+        bridge = new Bridge(this);
+        setUpWeb();
+        setUpLocal();
+        Update.schedule(this);
+        if (!Store.prefs(this).getBoolean("updates-gefragt", false)) {
+            Store.prefs(this).edit().putBoolean("updates-gefragt", true).apply();
+            offerUpdates();
+        }
+        open(getIntent().getIntExtra("dienst", Store.prefs(this).getInt("dienst", 0)));
+    }
+
+    private final WebChromeClient chooser = new WebChromeClient() {
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (fileCallback != null) fileCallback.onReceiveValue(null);
+            fileCallback = callback;
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+            try {
+                startActivityForResult(pick, PICK_FILE);
+            } catch (ActivityNotFoundException e) {
+                fileCallback = null;
+                return false;
+            }
+            return true;
+        }
+    
+    };
+
+    private void setUpWeb() {
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        // Gleiche Engine wie Chrome; nur die WebView-Kennung entfernen, damit iCloud die normale Seite liefert.
+        s.setUserAgentString(s.getUserAgentString().replace("; wv)", ")").replaceFirst(" Version/\\d+\\.\\d+", ""));
+        CookieManager cookies = CookieManager.getInstance();
+        cookies.setAcceptCookie(true);
+        // Apples Anmeldung laeuft in einem eingebetteten Rahmen von apple.com.
+        cookies.setAcceptThirdPartyCookies(web, true);
+
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (!request.isForMainFrame() || isApple(uri)) return false;
+                String scheme = uri.getScheme();
+                if (request.hasGesture() && ("https".equals(scheme) || "http".equals(scheme) || "mailto".equals(scheme))) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                    } catch (ActivityNotFoundException e) {
+                        toast("Keine App zum Öffnen gefunden");
+                    }
+                }
+                return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                CookieManager.getInstance().flush();
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                recreate();
+                return true;
+            }
+        });
+
+        web.setWebChromeClient(chooser);
+
+        web.setDownloadListener((url, agent, disposition, mime, length) -> {
+            if (!URLUtil.isHttpsUrl(url)) {
+                toast("Dieser Download wird in der App nicht unterstützt");
+                return;
+            }
+            String name = URLUtil.guessFileName(url, disposition, mime);
+            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null) r.addRequestHeader("Cookie", cookie);
+            r.addRequestHeader("User-Agent", agent);
+            r.setMimeType(mime);
+            r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            getSystemService(DownloadManager.class).enqueue(r);
+            toast("Lade " + name);
+        });
+    }
+
+    private void setUpLocal() {
+        WebSettings s = local.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        local.addJavascriptInterface(bridge, "CloudDeck");
+        local.setWebChromeClient(chooser);
+        local.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return !request.getUrl().toString().startsWith(ORIGIN); // hier laedt nie eine fremde Seite
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri u = request.getUrl();
+                if (!"clouddeck.example".equals(u.getHost())) return null;
+                String name = String.valueOf(u.getLastPathSegment());
+                String type = name.endsWith(".html") ? "text/html" : name.endsWith(".js") ? "text/javascript" : "text/css";
+                try {
+                    return new WebResourceResponse(type, "utf-8", getAssets().open(name));
+                } catch (IOException e) {
+                    return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null);
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                recreate();
+                return true;
+            }
+        });
+    }
+
+    /** Antwort der Bruecke an die Oberflaeche; aus beliebigem Thread. */
+    void reply(String json) {
+        runOnUiThread(() -> { if (!isDestroyed()) local.evaluateJavascript("__reply(" + json + ")", null); });
+    }
+
+    void openOnWeb(String service) {
+        runOnUiThread(() -> {
+            local.setVisibility(View.GONE);
+            web.setVisibility(View.VISIBLE);
+            web.loadUrl(WEB + service + "/");
+        });
+    }
+
+    void showUnread(int n) {
+        Unread.show(this, n);
+        runOnUiThread(() -> {
+            count.setText(Unread.label(n));
+            count.setVisibility(n == 0 ? View.GONE : View.VISIBLE);
+            tabs[0].setContentDescription(n == 0 ? "Mail" : "Mail, " + n + " neue");
+        });
+    }
+
+    void askForNotifications() {
+        if (Build.VERSION.SDK_INT >= 33) runOnUiThread(() -> requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2));
+    }
+
+    private static boolean isApple(Uri uri) {
+        String host = uri.getHost();
+        if (!"https".equals(uri.getScheme()) || host == null) return false;
+        for (String own : OWN_HOSTS) if (host.equals(own) || host.endsWith("." + own)) return true;
+        return false;
+    }
+
+    private void open(int index) {
+        Store.prefs(this).edit().putInt("dienst", index).apply();
+        for (int i = 0; i < tabs.length; i++) paint(tabs[i], i == Math.min(index, ICONS.length));
+        boolean own = index < LOCAL.length;
+        local.setVisibility(own ? View.VISIBLE : View.GONE);
+        web.setVisibility(own ? View.GONE : View.VISIBLE);
+        if (!own) web.loadUrl(WEB + PATHS[index]);
+        else if (localLoaded) local.evaluateJavascript("location.hash='" + LOCAL[index] + "'", null);
+        else { localLoaded = true; local.loadUrl(ORIGIN + "index.html#" + LOCAL[index]); }
+    }
+
+    private void showMore(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        for (int i = ICONS.length; i < NAMES.length; i++) menu.getMenu().add(0, i, i, NAMES[i]);
+        menu.getMenu().add(1, 100, 100, "Neu laden");
+        if (!getString(R.string.update_repo).isEmpty()) menu.getMenu().add(1, 102, 100, "Nach Updates suchen");
+        menu.getMenu().add(1, 101, 101, "Abmelden …");
+        menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 100) (local.getVisibility() == View.VISIBLE ? local : web).reload();
+            else if (item.getItemId() == 101) confirmSignOut();
+            else if (item.getItemId() == 102) checkForUpdate();
+            else open(item.getItemId());
+            return true;
+        });
+        menu.show();
+    }
+
+    private void offerUpdates() {
+        if (getString(R.string.update_repo).isEmpty() || getPackageManager().canRequestPackageInstalls()) return;
+        new AlertDialog.Builder(this).setTitle("Automatische Updates")
+                .setMessage("Damit sich CloudDeck selbst aktualisieren kann, erlaube auf der nächsten Seite „Dieser Quelle vertrauen“. CloudDeck installiert damit nur eigene Updates.")
+                .setNegativeButton("Später", null)
+                .setPositiveButton("Weiter", (d, w) -> startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()))))
+                .show();
+    }
+
+    private void checkForUpdate() {
+        if (!getPackageManager().canRequestPackageInstalls()) { offerUpdates(); return; }
+        toast("Suche nach Updates …");
+        new Thread(() -> {
+            String result;
+            try {
+                Update.Release r = Update.find(this);
+                result = r == null ? "CloudDeck ist aktuell" : "Update wird installiert. Die App schließt sich dabei kurz.";
+                if (r != null) Update.install(this, r);
+            } catch (Exception e) {
+                result = "Update fehlgeschlagen: " + e.getMessage();
+            }
+            String text = result;
+            runOnUiThread(() -> { if (!isDestroyed()) toast(text); });
+        }).start();
+    }
+
+    private void confirmSignOut() {
+        new AlertDialog.Builder(this)
+                .setMessage("Anmeldung, App-Passwort und lokale Daten dieser App löschen? Deine Daten in iCloud bleiben unverändert.")
+                .setNegativeButton("Abbrechen", null)
+                .setPositiveButton("Löschen", (d, w) -> {
+                    bridge.forget();
+                    WebStorage.getInstance().deleteAllData();
+                    localLoaded = false;
+                    web.clearCache(true);
+                    CookieManager.getInstance().removeAllCookies(ok -> {
+                        CookieManager.getInstance().flush();
+                        open(NAMES.length - 1);
+                    });
+                }).show();
+    }
+
+    private LinearLayout tab(String name, int icon) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setContentDescription(name);
+        ImageView image = new ImageView(this);
+        image.setImageResource(icon);
+        FrameLayout top = new FrameLayout(this);
+        top.addView(image, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        if (icon == R.drawable.ic_mail) {
+            count = new TextView(this);
+            count.setTextSize(11);
+            count.setTextColor(0xFFFFFFFF);
+            count.setTypeface(Typeface.DEFAULT_BOLD);
+            count.setGravity(Gravity.CENTER);
+            count.setMinWidth(dp(17));
+            count.setPadding(dp(4), 0, dp(4), 0);
+            count.setIncludeFontPadding(false);
+            GradientDrawable red = new GradientDrawable();
+            red.setColor(0xFFD7201C);
+            red.setCornerRadius(dp(9));
+            count.setBackground(red);
+            count.setVisibility(View.GONE);
+            FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(17), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            at.leftMargin = dp(26);
+            top.addView(count, at);
+        }
+        box.addView(top, dp(64), dp(28));
+        TextView text = new TextView(this);
+        text.setText(name);
+        text.setTextSize(11);
+        text.setGravity(Gravity.CENTER);
+        box.addView(text);
+        return box;
+    }
+
+    private void paint(LinearLayout tab, boolean selected) {
+        int color = selected ? (dark ? 0xFF409CFF : 0xFF0062CC) : (dark ? 0xFFB0B0B8 : 0xFF55555C);
+        ((ImageView) ((FrameLayout) tab.getChildAt(0)).getChildAt(0)).setColorFilter(color);
+        ((TextView) tab.getChildAt(1)).setTextColor(color);
+        tab.setSelected(selected);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_FILE || fileCallback == null) return;
+        Uri[] uris = null;
+        if (result == RESULT_OK && data != null) {
+            if (data.getClipData() != null) {
+                uris = new Uri[data.getClipData().getItemCount()];
+                for (int i = 0; i < uris.length; i++) uris[i] = data.getClipData().getItemAt(i).getUri();
+            } else if (data.getData() != null) {
+                uris = new Uri[]{data.getData()};
+            }
+        }
+        fileCallback.onReceiveValue(uris);
+        fileCallback = null;
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (local.getVisibility() == View.VISIBLE)
+            local.evaluateJavascript("window.__back?__back():false", r -> { if (!"true".equals(r)) moveTaskToBack(true); });
+        else if (web.canGoBack()) web.goBack();
+        else moveTaskToBack(true);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent.hasExtra("dienst")) open(intent.getIntExtra("dienst", 0));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        visible = true;
+        timer.post(tick);
+    }
+
+    @Override
+    protected void onPause() {
+        visible = false;
+        timer.removeCallbacks(tick);
+        CookieManager.getInstance().flush();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        bridge.close();
+        local.destroy();
+        web.destroy();
+        super.onDestroy();
+    }
+
+    private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+}

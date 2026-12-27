@@ -1,0 +1,614 @@
+'use strict';
+// ---------- Bruecke zur nativen App ----------
+const Native = (() => {
+  const waiting = new Map();
+  let next = 1;
+  const receive = m => {
+    const w = waiting.get(m.id);
+    if (!w) return;
+    waiting.delete(m.id);
+    if (m.ok) w.resolve(m.result);
+    else w.reject(Object.assign(new Error(m.error), { login: m.login }));
+  };
+  const win = window.chrome && window.chrome.webview;
+  if (win) win.addEventListener('message', e => receive(e.data));
+  window.__reply = receive;
+  return {
+    call(op, args = {}) {
+      return new Promise((resolve, reject) => {
+        const id = next++;
+        waiting.set(id, { resolve, reject });
+        const message = { id, op, args };
+        if (win) win.postMessage(message); else window.CloudDeck.post(JSON.stringify(message));
+      });
+    }
+  };
+})();
+
+// ---------- Bytes und Text ----------
+const binToBytes = s => { const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; };
+const bytesToBin = b => { let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768)); return s; };
+const utf8Bin = s => bytesToBin(new TextEncoder().encode(s));
+const b64utf8 = s => btoa(utf8Bin(s));
+const decodeBin = (bin, charset) => {
+  let d;
+  try { d = new TextDecoder(charset || 'utf-8'); } catch { d = new TextDecoder('windows-1252'); }
+  return d.decode(binToBytes(bin));
+};
+const safeAtob = s => { s = s.replace(/[^A-Za-z0-9+/]/g, ''); try { return atob(s.slice(0, s.length - (s.length % 4 === 1 ? 1 : 0))); } catch { return ''; } };
+const unQP = s => s.replace(/[ \t]+(?=\r?\n|$)/g, '').replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+
+// ---------- MIME lesen ----------
+const Mime = {
+  words(raw) {
+    let s = (raw || '').replace(/\r?\n[ \t]+/g, ' ');
+    if (/[\x80-\xff]/.test(s)) s = decodeBin(s, 'utf-8');
+    // Benachbarte kodierte Woerter gleicher Art erst zusammenfuegen (Zeichen koennen geteilt sein).
+    s = s.replace(/(=\?[^?\s]+\?[bq]\?[^?]*\?=)\s+(?==\?[^?\s]+\?[bq]\?)/gi, '$1');
+    return s.replace(/(?:=\?[^?\s]+\?[bq]\?[^?]*\?=)+/gi, run => {
+      let out = '', bin = '', set = null;
+      for (const m of run.matchAll(/=\?([^?\s]+)\?([bq])\?([^?]*)\?=/gi)) {
+        const cs = m[1].split('*')[0].toLowerCase();
+        if (set !== null && cs !== set) { out += decodeBin(bin, set); bin = ''; }
+        set = cs;
+        bin += m[2].toLowerCase() === 'b' ? safeAtob(m[3]) : unQP(m[3].replace(/_/g, ' ').replace(/ $/, '=20'));
+      }
+      return out + decodeBin(bin, set);
+    });
+  },
+  headers(bin) {
+    const h = {};
+    for (const line of bin.replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)) {
+      const i = line.indexOf(':');
+      if (i > 0) { const k = line.slice(0, i).trim().toLowerCase(); if (!(k in h)) h[k] = line.slice(i + 1).trim(); }
+    }
+    return h;
+  },
+  params(value) {
+    const out = { value: (value || '').split(';')[0].trim().toLowerCase() }, parts = {};
+    for (const m of (value || '').matchAll(/;\s*([^=;\s]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)/g)) {
+      let v = m[2].trim();
+      if (v[0] === '"') v = v.slice(1, -1).replace(/\\(.)/g, '$1');
+      const k = m[1].toLowerCase().match(/^([^*]+)(?:\*(\d+))?(\*)?$/);
+      if (!k) continue;
+      if (k[2] === undefined && !k[3]) out[k[1]] = this.words(v);
+      else (parts[k[1]] = parts[k[1]] || []).push({ n: +(k[2] || 0), enc: !!k[3], v });
+    }
+    for (const k in parts) {
+      let set = 'utf-8', bin = '';
+      for (const p of parts[k].sort((a, b) => a.n - b.n)) {
+        let v = p.v;
+        if (p.enc) {
+          const m = p.n === 0 && v.match(/^([^']*)'[^']*'(.*)$/);
+          if (m) { set = m[1] || set; v = m[2]; }
+          v = v.replace(/%([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+        }
+        bin += v;
+      }
+      out[k] = decodeBin(bin, set);
+    }
+    return out;
+  },
+  // Liefert { headers, html, text, files:[{name,type,cid,bin}] }; vertraegt abgeschnittene Nachrichten.
+  parse(bin, depth = 0) {
+    const cut = bin.search(/\r?\n\r?\n/);
+    const head = bin.startsWith('\r\n') || bin.startsWith('\n') ? '' : cut < 0 ? bin : bin.slice(0, cut);
+    const body = head === '' ? bin.replace(/^\r?\n/, '') : cut < 0 ? '' : bin.slice(cut).replace(/^\r?\n\r?\n/, '');
+    const headers = this.headers(head);
+    const type = this.params(headers['content-type'] || 'text/plain');
+    const disp = this.params(headers['content-disposition']);
+    const res = { headers, html: null, text: null, files: [] };
+    if (type.value.startsWith('multipart/') && type.boundary && depth < 20) {
+      const mark = '--' + type.boundary;
+      const kids = ('\r\n' + body).split(new RegExp('\\r?\\n' + mark.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=--|[ \\t]*\\r?\\n)'))
+        .slice(1).filter(p => !p.startsWith('--')).map(p => this.parse(p.replace(/^[ \t]*\r?\n/, ''), depth + 1));
+      for (const k of kids) {
+        res.files.push(...k.files);
+        if (type.value === 'multipart/alternative') {
+          if (k.html !== null) res.html = k.html;
+          if (k.text !== null) res.text = k.text;
+        } else {
+          if (k.html !== null || res.html !== null)
+            res.html = (res.html !== null ? res.html : res.text !== null ? textToHtml(res.text) : '') + (k.html !== null ? k.html : k.text !== null ? textToHtml(k.text) : '');
+          if (k.text !== null) res.text = (res.text === null ? '' : res.text + '\n') + k.text;
+        }
+      }
+      return res;
+    }
+    const enc = (headers['content-transfer-encoding'] || '').toLowerCase().trim();
+    const data = enc === 'base64' ? safeAtob(body) : enc === 'quoted-printable' ? unQP(body) : body;
+    const name = disp.filename || type.name;
+    if (/^text\/(plain|html)$/.test(type.value) && disp.value !== 'attachment' && !(name && disp.value !== 'inline')) {
+      const t = decodeBin(data, type.charset);
+      if (type.value === 'text/html') res.html = t; else res.text = t;
+    } else {
+      res.files.push({ name: name || (type.value === 'message/rfc822' ? 'Nachricht.eml' : 'Anhang'), type: type.value,
+        cid: (headers['content-id'] || '').replace(/[<>\s]/g, ''), bin: data });
+    }
+    return res;
+  },
+  addresses(raw) {
+    const out = [];
+    for (const part of (raw || '').match(/(?:"(?:[^"\\]|\\.)*"|<[^>]*>|[^,;"<])+/g) || []) {
+      const m = part.match(/^\s*(.*?)\s*<([^>]*)>/s);
+      const mail = (m ? m[2] : part).trim();
+      if (!mail.includes('@')) continue;
+      out.push({ name: m ? this.words(m[1].replace(/^"(.*)"$/s, '$1').replace(/\\(.)/g, '$1')) : '', mail: mail.replace(/^.*:\s*/, '') });
+    }
+    return out;
+  },
+  encodeWord(s) {
+    if (/^[\x20-\x7e]*$/.test(s) && !s.includes('=?')) return s;
+    const chunks = ['']; let size = 0;
+    for (const c of s) {
+      const n = new TextEncoder().encode(c).length;
+      if (size + n > 42) { chunks.push(''); size = 0; }
+      chunks[chunks.length - 1] += c; size += n;
+    }
+    return chunks.map(c => `=?UTF-8?B?${b64utf8(c)}?=`).join('\r\n ');
+  },
+  formatAddress: a => !a.name ? a.mail : (/^[\x20-\x7e]*$/.test(a.name) ? `"${a.name.replace(/["\\]/g, '\\$&')}"` : Mime.encodeWord(a.name)) + ` <${a.mail}>`,
+  build({ from, to, cc, subject, text, files, inReplyTo, references }) {
+    const wrap = b => (b.match(/.{1,76}/g) || ['']).join('\r\n');
+    const d = new Date(), p = n => String(n).padStart(2, '0'), off = -d.getTimezoneOffset();
+    const date = `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]}, ${d.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]} ${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())} ${off < 0 ? '-' : '+'}${p(Math.floor(Math.abs(off) / 60))}${p(Math.abs(off) % 60)}`;
+    const list = a => a.map(Mime.formatAddress).join(',\r\n ');
+    const clean = s => s.replace(/[\r\n]+/g, ' ');
+    const h = [`Date: ${date}`, `Message-ID: <${crypto.randomUUID()}@${from.mail.split('@')[1]}>`, `From: ${Mime.formatAddress(from)}`];
+    if (to.length) h.push(`To: ${list(to)}`);
+    if (cc.length) h.push(`Cc: ${list(cc)}`);
+    h.push(`Subject: ${Mime.encodeWord(clean(subject))}`);
+    if (inReplyTo) h.push(`In-Reply-To: ${clean(inReplyTo)}`, `References: ${clean(references || inReplyTo).split(/\s+/).slice(-20).join('\r\n ')}`);
+    h.push('MIME-Version: 1.0');
+    const textPart = `Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrap(b64utf8(text.replace(/\r?\n/g, '\r\n')))}\r\n`;
+    if (!files.length) return h.join('\r\n') + '\r\n' + textPart;
+    const mark = 'cd-' + crypto.randomUUID();
+    const parts = files.map(f => `Content-Type: ${/^[\w.+-]+\/[\w.+-]+$/.test(f.type) ? f.type : 'application/octet-stream'}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}\r\n\r\n${wrap(btoa(f.bin))}\r\n`);
+    return h.join('\r\n') + `\r\nContent-Type: multipart/mixed; boundary="${mark}"\r\n\r\n` + [textPart, ...parts].map(x => `--${mark}\r\n${x}`).join('') + `--${mark}--\r\n`;
+  }
+};
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function textToHtml(t) {
+  return '<div style="white-space:pre-wrap;overflow-wrap:anywhere">' + escapeHtml(t).replace(/https?:\/\/[^\s<>]+[^\s<>.,;:!?)]/g, u => `<a href="${u}">${u}</a>`) + '</div>';
+}
+
+// ---------- IMAP ----------
+const Imap = {
+  // Zerlegt eine Antwort in Listen aus Werten; Literale {n} bleiben als Rohbytes erhalten.
+  lines(bin) {
+    const out = [];
+    let i = 0;
+    while (i < bin.length) {
+      let start = i, end;
+      for (;;) {
+        end = bin.indexOf('\r\n', i);
+        if (end < 0) { end = bin.length; break; }
+        const m = bin.slice(Math.max(start, end - 12), end).match(/\{(\d+)\}$/);
+        if (!m) break;
+        i = end + 2 + +m[1];
+      }
+      out.push(bin.slice(start, end));
+      i = end + 2;
+    }
+    return out;
+  },
+  tokens(s) {
+    let i = 0;
+    const list = () => {
+      const out = [];
+      while (i < s.length) {
+        const c = s[i];
+        if (c === ' ') i++;
+        else if (c === '(') { i++; out.push(list()); }
+        else if (c === ')') { i++; return out; }
+        else if (c === '"') {
+          let v = ''; i++;
+          while (i < s.length && s[i] !== '"') { if (s[i] === '\\') i++; v += s[i++]; }
+          i++; out.push(v);
+        } else {
+          const lit = c === '{' && s.slice(i, i + 14).match(/^\{(\d+)\}\r\n/);
+          if (lit) { i += lit[0].length; out.push(s.slice(i, i + +lit[1])); i += +lit[1]; continue; }
+          let v = '';
+          while (i < s.length && !' ()'.includes(s[i])) {
+            if (s[i] === '[') { const e = s.indexOf(']', i); if (e > 0) { v += s.slice(i, e + 1); i = e + 1; continue; } }
+            v += s[i++];
+          }
+          out.push(v);
+        }
+      }
+      return out;
+    };
+    return list();
+  },
+  async run(folder, cmd, literal) {
+    const bin = atob(await Native.call('imap', { folder, cmd, literal: literal === undefined ? null : btoa(literal) }));
+    const lines = this.lines(bin), last = lines.filter(l => /^a\d+ /.test(l)).pop() || '';
+    if (!/^a\d+ OK/i.test(last)) throw new Error('Mailserver: ' + last.replace(/^a\d+ /, ''));
+    return lines;
+  },
+  async folders() {
+    const known = { inbox: 'inbox', 'sent messages': 'sent', drafts: 'drafts', archive: 'archive', junk: 'junk', 'deleted messages': 'trash' };
+    return (await this.run('', 'LIST "" "*"')).filter(l => /^\* LIST /i.test(l)).map(l => {
+      const t = this.tokens(l.slice(7)), flags = t[0].map(f => f.toLowerCase());
+      const role = known[t[2].toLowerCase()] || ['sent', 'drafts', 'archive', 'junk', 'trash'].find(r => flags.includes('\\' + r));
+      return { raw: t[2], role, noselect: flags.includes('\\noselect'), name: this.utf7(t[2]).split(t[1] === 'NIL' ? '\0' : t[1]).join(' › ') };
+    }).filter(f => !f.noselect);
+  },
+  utf7: s => s.replace(/&([^-]*)-/g, (_, b) => {
+    if (!b) return '&';
+    const bin = safeAtob(b.replace(/,/g, '/')); let r = '';
+    for (let i = 0; i + 1 < bin.length; i += 2) r += String.fromCharCode(bin.charCodeAt(i) << 8 | bin.charCodeAt(i + 1));
+    return r;
+  }),
+  async search(folder, text) {
+    const lines = text ? await this.run(folder, 'UID SEARCH CHARSET UTF-8 UNDELETED TEXT', utf8Bin(text)) : await this.run(folder, 'UID SEARCH UNDELETED');
+    return lines.filter(l => /^\* SEARCH/i.test(l)).flatMap(l => l.slice(8).trim().split(/\s+/)).filter(Boolean).map(Number).sort((a, b) => b - a);
+  },
+  async fetch(folder, uids, what) {
+    if (!uids.length) return [];
+    return (await this.run(folder, `UID FETCH ${uids.join(',')} (UID FLAGS ${what})`)).filter(l => /^\* \d+ FETCH /i.test(l)).map(l => {
+      const t = this.tokens(l.replace(/^\* \d+ FETCH /i, ''))[0], o = {};
+      for (let i = 0; i + 1 < t.length; i += 2) o[String(t[i]).toUpperCase()] = t[i + 1];
+      return o;
+    }).filter(o => o.UID);
+  },
+  async list(folder, uids) {
+    const rows = await this.fetch(folder, uids, 'INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.3000>');
+    return rows.map(o => {
+      const head = o[Object.keys(o).find(k => k.startsWith('BODY[HEADER'))] || '', text = o[Object.keys(o).find(k => k.startsWith('BODY[TEXT'))] || '';
+      const m = Mime.parse(head.replace(/(\r?\n)*$/, '') + '\r\n\r\n' + text), date = new Date(m.headers.date || '');
+      const plain = m.text || (m.html ? new DOMParser().parseFromString(m.html.replace(/<style[\s\S]*?(<\/style>|$)/gi, ''), 'text/html').body.textContent : '');
+      const flags = o.FLAGS.map(f => f.toLowerCase());
+      return { uid: +o.UID, seen: flags.includes('\\seen'), flagged: flags.includes('\\flagged'), answered: flags.includes('\\answered'),
+        from: Mime.addresses(m.headers.from), to: Mime.addresses(m.headers.to), subject: Mime.words(m.headers.subject),
+        date: isNaN(date) ? new Date(String(o.INTERNALDATE).trim().replace(/-/g, ' ')) : date,
+        attach: /multipart\/mixed/i.test(m.headers['content-type'] || ''), preview: plain.replace(/[\s\u00ad\u034f\u200b-\u200f\ufeff]+/g, ' ').trim().slice(0, 160) };
+    }).sort((a, b) => b.uid - a.uid);
+  },
+  async message(folder, uid) {
+    const o = (await this.fetch(folder, [uid], 'BODY.PEEK[]'))[0];
+    if (!o) throw new Error('Die Nachricht ist nicht mehr vorhanden.');
+    return Mime.parse(o['BODY[]'] || '');
+  },
+  flag: (folder, uids, flag, on) => Imap.run(folder, `UID STORE ${uids.join(',')} ${on ? '+' : '-'}FLAGS.SILENT (${flag})`),
+  async move(folder, uids, target) {
+    const quoted = '"' + target.replace(/["\\]/g, '\\$&') + '"';
+    try { await this.run(folder, `UID MOVE ${uids.join(',')} ${quoted}`); } catch (e) {
+      if (!e.message.startsWith('Mailserver:')) throw e;
+      await this.run(folder, `UID COPY ${uids.join(',')} ${quoted}`);
+      await this.erase(folder, uids);
+    }
+  },
+  async erase(folder, uids) {
+    await this.flag(folder, uids, '\\Deleted', true);
+    // Nur genau diese Nachrichten entfernen; ohne UIDPLUS bleiben sie markiert und werden ausgeblendet.
+    try { await this.run(folder, `UID EXPUNGE ${uids.join(',')}`); } catch (e) { console.warn(e.message); }
+  },
+  append: (folder, flags, bin) => Imap.run('', `APPEND "${folder.replace(/["\\]/g, '\\$&')}" (${flags})`, bin)
+};
+
+// ---------- CalDAV / CardDAV ----------
+const Dav = {
+  homes: {},
+  async request(method, url, { headers = {}, body = '', ok = [200, 201, 204, 207] } = {}) {
+    for (let hop = 0; hop < 6; hop++) {
+      const r = await Native.call('http', { method, url, headers, body: b64utf8(body) });
+      if ([301, 302, 307, 308].includes(r.status) && r.location) { url = new URL(r.location, url).href; continue; }
+      if (r.status === 401) throw Object.assign(new Error('Apple hat die Anmeldung abgelehnt. Prüfe Apple Account und App-Passwort.'), { login: true });
+      if (r.status === 412) throw new Error('Der Eintrag wurde inzwischen auf einem anderen Gerät geändert. Bitte neu laden.');
+      if (!ok.includes(r.status)) throw new Error(`iCloud antwortet mit Fehler ${r.status}.`);
+      return { url, etag: r.etag, text: decodeBin(atob(r.body), 'utf-8') };
+    }
+    throw new Error('Zu viele Weiterleitungen.');
+  },
+  async multi(method, url, depth, body) {
+    const r = await this.request(method, url, { headers: { Depth: String(depth), 'Content-Type': 'application/xml; charset=utf-8' }, body: '<?xml version="1.0" encoding="utf-8"?>' + body });
+    const doc = new DOMParser().parseFromString(r.text, 'application/xml');
+    return [...doc.getElementsByTagNameNS('*', 'response')].map(el => {
+      const stats = [...el.getElementsByTagNameNS('*', 'propstat')].filter(p => { const s = p.getElementsByTagNameNS('*', 'status')[0]; return !s || / 2\d\d/.test(s.textContent); });
+      const find = n => { for (const s of stats) { const e = s.getElementsByTagNameNS('*', n)[0]; if (e) return e; } return null; };
+      const href = [...el.children].find(c => c.localName === 'href');
+      return { url: new URL(href.textContent.trim(), r.url).href, find, text: n => { const e = find(n); return e ? e.textContent.trim() : ''; } };
+    });
+  },
+  home(kind) {
+    if (!this.homes[kind]) {
+      this.homes[kind] = (async () => {
+        const [base, prop, ns] = kind === 'cal' ? ['https://caldav.icloud.com/', 'calendar-home-set', 'urn:ietf:params:xml:ns:caldav'] : ['https://contacts.icloud.com/', 'addressbook-home-set', 'urn:ietf:params:xml:ns:carddav'];
+        const link = async (url, name, xml) => {
+          for (const r of await this.multi('PROPFIND', url, 0, xml)) { const e = r.find(name), h = e && e.getElementsByTagNameNS('*', 'href')[0]; if (h) return new URL(h.textContent.trim(), r.url).href; }
+          throw new Error('iCloud hat keine Adresse für diesen Dienst geliefert.');
+        };
+        const me = await link(base, 'current-user-principal', '<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-principal/></d:prop></d:propfind>');
+        return link(me, prop, `<d:propfind xmlns:d="DAV:" xmlns:c="${ns}"><d:prop><c:${prop}/></d:prop></d:propfind>`);
+      })();
+      this.homes[kind].catch(() => { delete this.homes[kind]; });
+    }
+    return this.homes[kind];
+  },
+  async calendars() {
+    const rows = await this.multi('PROPFIND', await this.home('cal'), 1, '<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:prop><d:displayname/><d:resourcetype/><a:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/></d:prop></d:propfind>');
+    return rows.filter(r => {
+      const t = r.find('resourcetype'), comp = r.find('supported-calendar-component-set');
+      return t && t.getElementsByTagNameNS('urn:ietf:params:xml:ns:caldav', 'calendar').length && (!comp || [...comp.children].some(c => c.getAttribute('name') === 'VEVENT'));
+    }).map(r => {
+      const p = r.find('current-user-privilege-set'), color = r.text('calendar-color').slice(0, 7);
+      return { url: r.url, name: r.text('displayname') || 'Kalender', color: /^#[0-9a-f]{6}$/i.test(color) ? color : '#0a84ff',
+        writable: !p || ['all', 'write', 'write-content', 'bind'].some(n => p.getElementsByTagNameNS('DAV:', n).length) };
+    });
+  },
+  async events(cal, from, to) {
+    const z = d => d.toISOString().replace(/[-:]|\.\d+/g, '');
+    const rows = await this.multi('REPORT', cal.url, 1, `<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="${z(from)}" end="${z(to)}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`);
+    return rows.map(r => ({ url: r.url, etag: r.text('getetag'), data: r.text('calendar-data') })).filter(r => r.data);
+  },
+  async contacts() {
+    const home = await this.home('card');
+    const books = (await this.multi('PROPFIND', home, 1, '<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>'))
+      .filter(r => { const t = r.find('resourcetype'); return t && t.getElementsByTagNameNS('urn:ietf:params:xml:ns:carddav', 'addressbook').length; });
+    const out = [];
+    for (const b of books) {
+      const refs = (await this.multi('PROPFIND', b.url, 1, '<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>')).map(r => r.url).filter(u => /\.vcf$/i.test(new URL(u).pathname));
+      for (let i = 0; i < refs.length; i += 100) {
+        const rows = await this.multi('REPORT', b.url, 1, `<c:addressbook-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><c:address-data/></d:prop>${refs.slice(i, i + 100).map(u => `<d:href>${escapeHtml(new URL(u).pathname)}</d:href>`).join('')}</c:addressbook-multiget>`);
+        out.push(...rows.map(r => ({ url: r.url, etag: r.text('getetag'), data: r.text('address-data') })).filter(r => r.data));
+      }
+    }
+    return { book: books[0] && books[0].url, cards: out };
+  },
+  put: (url, type, body, etag) => Dav.request('PUT', url, { headers: { 'Content-Type': type + '; charset=utf-8', ...(etag ? { 'If-Match': etag } : { 'If-None-Match': '*' }) }, body }),
+  remove: (url, etag) => Dav.request('DELETE', url, { headers: etag ? { 'If-Match': etag } : {} })
+};
+
+// ---------- Gemeinsames Zeilenformat von iCalendar und vCard ----------
+const Lines = {
+  unfold: t => t.replace(/\r?\n[ \t]/g, '').split(/\r?\n/).filter(Boolean),
+  fold(lines) {
+    const out = [];
+    for (const l of lines) {
+      let cur = '', size = 0;
+      for (const c of l) {
+        const n = c < '\x80' ? 1 : c < '\u0800' ? 2 : c.length === 2 ? 4 : 3;
+        if (size + n > 74) { out.push(cur); cur = ' '; size = 1; }
+        cur += c; size += n;
+      }
+      out.push(cur);
+    }
+    return out.join('\r\n') + '\r\n';
+  },
+  parse(line) {
+    let q = false, i = 0;
+    for (; i < line.length; i++) { if (line[i] === '"') q = !q; else if (line[i] === ':' && !q) break; }
+    const [full, ...ps] = line.slice(0, i).match(/(?:"[^"]*"|[^;"])+/g) || [''];
+    const dot = full.lastIndexOf('.'), params = {};
+    for (const p of ps) { const e = p.indexOf('='), k = (e < 0 ? 'TYPE' : p.slice(0, e)).toUpperCase(), v = (e < 0 ? p : p.slice(e + 1)).replace(/"/g, ''); params[k] = params[k] ? params[k] + ',' + v : v; }
+    return { group: dot < 0 ? '' : full.slice(0, dot), name: full.slice(dot + 1).toUpperCase(), params, value: line.slice(i + 1) };
+  },
+  esc: s => s.replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/([,;])/g, '\\$1'),
+  unesc: s => s.replace(/\\(.)/g, (_, c) => c === 'n' || c === 'N' ? '\n' : c),
+  split: s => (s.match(/(?:\\.|[^;\\])*(?:;|$)/g) || []).slice(0, -1).concat(s.endsWith(';') || !s ? [''] : []).map(x => Lines.unesc(x.replace(/;$/, '')))
+};
+
+// ---------- iCalendar ----------
+const Ical = {
+  zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  formats: {},
+  offset(tz, ms) {
+    const f = this.formats[tz] = this.formats[tz] || new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+    const p = {}; for (const x of f.formatToParts(ms)) p[x.type] = +x.value;
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
+  },
+  // "Wandzeit" (als Pseudo-UTC) <-> echter Zeitpunkt
+  toReal(wall, tz) { let t = wall - this.offset(tz, wall); return wall - this.offset(tz, t); },
+  toWall(real, tz) { return real + this.offset(tz, real); },
+  date(p) {
+    const m = p.value.match(/^(\d{4})(\d\d)(\d\d)(?:T(\d\d)(\d\d)(\d\d)?(Z)?)?/);
+    if (!m) return null;
+    const wall = Date.UTC(+m[1], m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+    if (!m[4]) return { wall, day: true, tz: this.zone };
+    let tz = m[7] ? 'UTC' : p.params.TZID || this.zone;
+    try { this.offset(tz, 0); } catch { tz = this.zone; }
+    return { wall, day: false, tz };
+  },
+  real: d => new Date(Ical.toReal(d.wall, d.tz)),
+  events(text) {
+    const out = []; let cur = null, depth = 0;
+    for (const line of Lines.unfold(text)) {
+      const p = Lines.parse(line);
+      if (p.name === 'BEGIN' && p.value.toUpperCase() === 'VEVENT') { cur = { exdates: [], people: 0 }; depth = 0; continue; }
+      if (!cur) continue;
+      if (p.name === 'BEGIN') { depth++; continue; }
+      if (p.name === 'END') { if (depth) { depth--; continue; } if (cur.start) out.push(cur); cur = null; continue; }
+      if (depth) continue;
+      if (p.name === 'DTSTART') cur.start = this.date(p);
+      else if (p.name === 'DTEND') cur.end = this.date(p);
+      else if (p.name === 'DURATION') { const m = p.value.match(/P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?/); if (m) cur.length = ((+m[1] || 0) * 604800 + (+m[2] || 0) * 86400 + (+m[3] || 0) * 3600 + (+m[4] || 0) * 60 + (+m[5] || 0)) * 1000; }
+      else if (p.name === 'RRULE') cur.rrule = Object.fromEntries(p.value.toUpperCase().split(';').map(x => x.split('=')));
+      else if (p.name === 'EXDATE') cur.exdates.push(...p.value.split(',').map(v => this.date({ value: v, params: p.params })).filter(Boolean));
+      else if (p.name === 'RECURRENCE-ID') cur.rid = this.date(p);
+      else if (p.name === 'ATTENDEE') cur.people++;
+      else if (['SUMMARY', 'LOCATION', 'DESCRIPTION', 'UID', 'STATUS'].includes(p.name)) cur[p.name.toLowerCase()] = Lines.unesc(p.value);
+    }
+    return out;
+  },
+  // Alle Startzeiten (Wandzeit) einer Serie bis zur Grenze.
+  expand(ev, limitReal) {
+    const r = ev.rrule, s = ev.start.wall, D = 86400000, S = new Date(s), time = s - Date.UTC(S.getUTCFullYear(), S.getUTCMonth(), S.getUTCDate());
+    const nums = k => r[k] ? r[k].split(',').map(Number) : null, names = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+    const days = r.BYDAY ? r.BYDAY.split(',').map(d => ({ n: parseInt(d, 10) || 0, d: names.indexOf(d.slice(-2)) })) : null;
+    const step = Math.max(1, +r.INTERVAL || 1), months = nums('BYMONTH'), mdays = nums('BYMONTHDAY'), pos = nums('BYSETPOS');
+    const until = r.UNTIL ? this.date({ value: r.UNTIL, params: {} }) : null;
+    const max = Math.min(limitReal, until ? (until.day ? this.toReal(until.wall + D - 1000, ev.start.tz) : this.real(until).getTime()) : Infinity);
+    const inMonth = (y, m) => {
+      const first = Date.UTC(y, m, 1), Y = new Date(first).getUTCFullYear(), M = new Date(first).getUTCMonth(), len = new Date(Date.UTC(Y, M + 1, 0)).getUTCDate(), out = [];
+      for (let d = 1; d <= len; d++) {
+        const wd = new Date(Date.UTC(Y, M, d)).getUTCDay();
+        const a = !mdays || mdays.some(x => x === d || x === d - len - 1);
+        const b = !days || days.some(x => x.d === wd && (!x.n || x.n === Math.ceil(d / 7) || x.n === -Math.ceil((len - d + 1) / 7)));
+        if (a && b && (mdays || days || d === S.getUTCDate())) out.push(Date.UTC(Y, M, d) + time);
+      }
+      return out;
+    };
+    const out = []; let count = +r.COUNT || Infinity;
+    const wkst = Math.max(0, names.indexOf(r.WKST || 'MO')), week = s - ((S.getUTCDay() - wkst + 7) % 7) * D;
+    for (let i = 0; i < 40000; i += 1) {
+      let c = [], floor;
+      if (r.FREQ === 'DAILY') {
+        floor = s + i * step * D; const d = new Date(floor);
+        if ((!months || months.includes(d.getUTCMonth() + 1)) && (!days || days.some(x => x.d === d.getUTCDay())) && (!mdays || mdays.includes(d.getUTCDate()))) c = [floor];
+      } else if (r.FREQ === 'WEEKLY') {
+        floor = week + i * step * 7 * D;
+        for (let k = 0; k < 7; k++) { const t = floor + k * D, d = new Date(t); if ((days ? days.some(x => x.d === d.getUTCDay()) : d.getUTCDay() === S.getUTCDay()) && (!months || months.includes(d.getUTCMonth() + 1))) c.push(t); }
+      } else if (r.FREQ === 'MONTHLY') {
+        floor = Date.UTC(S.getUTCFullYear(), S.getUTCMonth() + i * step, 1);
+        if (!months || months.includes(new Date(floor).getUTCMonth() + 1)) c = inMonth(S.getUTCFullYear(), S.getUTCMonth() + i * step);
+      } else if (r.FREQ === 'YEARLY') {
+        const y = S.getUTCFullYear() + i * step; floor = Date.UTC(y, 0, 1);
+        for (const m of months ? [...months].sort((a, b) => a - b) : [S.getUTCMonth() + 1]) c.push(...inMonth(y, m - 1));
+      } else return [s];
+      if (pos) c = c.filter((_, k) => pos.includes(k + 1) || pos.includes(k - c.length));
+      for (const t of c) {
+        if (t < s) continue;
+        if (this.toReal(t, ev.start.tz) > max) return out;
+        out.push(t);
+        if (--count <= 0) return out;
+      }
+      if (this.toReal(floor, ev.start.tz) > max) return out;
+    }
+    return out;
+  },
+  // Konkrete Termine einer Kalenderdatei im Zeitraum.
+  instances(item, from, to) {
+    const all = this.events(item.data), moved = all.filter(e => e.rid), out = [];
+    const add = (e, wall, series) => {
+      if (e.status === 'CANCELLED') return;
+      const start = new Date(this.toReal(wall, e.start.tz));
+      const span = e.end ? e.end.day ? e.end.wall - e.start.wall : this.real(e.end) - this.real(e.start) : e.length !== undefined ? e.length : e.start.day ? 86400000 : 0;
+      const end = e.start.day ? new Date(this.toReal(wall + (span || 86400000), e.start.tz)) : new Date(+start + span);
+      if (start < to && (end > from || +start >= +from)) out.push({ item, title: e.summary || 'Ohne Titel', location: e.location || '', notes: e.description || '', people: e.people, day: e.start.day, start, end, wall, tz: e.start.tz, rid: e.rid, series });
+    };
+    for (const e of all) {
+      if (e.rid) add(e, e.start.wall, true);
+      else if (!e.rrule) add(e, e.start.wall, false);
+      else {
+        const skip = new Set([...e.exdates, ...moved.map(m => m.rid)].map(d => +this.real(d)));
+        for (const w of this.expand(e, +to)) if (!skip.has(this.toReal(w, e.start.tz))) add(e, w, true);
+      }
+    }
+    return out;
+  },
+  stamp: (wall, day) => { const s = new Date(wall).toISOString().replace(/[-:]|\.\d+/g, ''); return day ? s.slice(0, 8) : s.slice(0, 15); },
+  line: (name, wall, day, tz) => day ? `${name};VALUE=DATE:${Ical.stamp(wall, true)}` : tz === 'UTC' ? `${name}:${Ical.stamp(wall)}Z` : `${name};TZID=${tz}:${Ical.stamp(wall)}`,
+  now: () => new Date().toISOString().replace(/[-:]|\.\d+/g, ''),
+  // Zeitzonenregeln aus den Umstellungen des Jahres ableiten.
+  timezone(tz, year) {
+    const fmt = o => { const m = Math.abs(o) / 60000; return (o < 0 ? '-' : '+') + String(Math.floor(m / 60)).padStart(2, '0') + String(m % 60).padStart(2, '0'); };
+    const out = ['BEGIN:VTIMEZONE', 'TZID:' + tz]; let found = 0, prev = this.offset(tz, Date.UTC(year, 0, 1));
+    for (let h = 1; h <= 8784; h++) {
+      const t = Date.UTC(year, 0, 1, h), o = this.offset(tz, t);
+      if (o === prev) continue;
+      const w = new Date(t + prev), d = w.getUTCDate(), last = d + 7 > new Date(Date.UTC(w.getUTCFullYear(), w.getUTCMonth() + 1, 0)).getUTCDate(), kind = o > prev ? 'DAYLIGHT' : 'STANDARD';
+      out.push('BEGIN:' + kind, `DTSTART:1970${this.stamp(+w).slice(4)}`.replace(/1970(\d\d)\d\d/, (_, m) => {
+        const wd = w.getUTCDay(); let x = last ? new Date(Date.UTC(1970, +m, 0)) : new Date(Date.UTC(1970, m - 1, 1 + 7 * (Math.ceil(d / 7) - 1)));
+        while (x.getUTCDay() !== wd) x = new Date(+x + (last ? -86400000 : 86400000));
+        return this.stamp(+x, true);
+      }), `RRULE:FREQ=YEARLY;BYMONTH=${w.getUTCMonth() + 1};BYDAY=${last ? -1 : Math.ceil(d / 7)}${['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][w.getUTCDay()]}`, 'TZOFFSETFROM:' + fmt(prev), 'TZOFFSETTO:' + fmt(o), 'END:' + kind);
+      prev = o; found++;
+    }
+    if (!found) out.push('BEGIN:STANDARD', 'DTSTART:19700101T000000', 'TZOFFSETFROM:' + fmt(prev), 'TZOFFSETTO:' + fmt(prev), 'END:STANDARD');
+    return [...out, 'END:VTIMEZONE'];
+  },
+  create(f) {
+    const uid = crypto.randomUUID().toUpperCase(), tz = this.zone, now = this.now();
+    const l = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//CloudDeck//DE', 'CALSCALE:GREGORIAN', ...(f.day ? [] : this.timezone(tz, new Date(f.start).getUTCFullYear())),
+      'BEGIN:VEVENT', 'UID:' + uid, 'DTSTAMP:' + now, 'CREATED:' + now, this.line('DTSTART', f.start, f.day, tz), this.line('DTEND', f.end, f.day, tz), 'SUMMARY:' + Lines.esc(f.title)];
+    if (f.location) l.push('LOCATION:' + Lines.esc(f.location));
+    if (f.notes) l.push('DESCRIPTION:' + Lines.esc(f.notes));
+    if (f.repeat) l.push('RRULE:FREQ=' + f.repeat);
+    if (f.alarm !== '') l.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Erinnerung', `TRIGGER:-PT${f.alarm}M`, 'END:VALARM');
+    return { uid, text: Lines.fold([...l, 'END:VEVENT', 'END:VCALENDAR']) };
+  },
+  // Aendert nur die genannten Felder; alles andere (Hinweise, Apple-Felder) bleibt erhalten.
+  // change(p, isMaster) liefert zusaetzliche Zeilen; drop(event) entfernt ganze Ausnahmen.
+  rewrite(text, { set = {}, extra = [], dropRid = null }) {
+    const out = []; let block = null, depth = 0;
+    for (const line of Lines.unfold(text)) {
+      const p = Lines.parse(line);
+      if (!block) { if (p.name === 'BEGIN' && p.value === 'VEVENT') { block = [line]; depth = 0; } else out.push(line); continue; }
+      block.push(line);
+      if (p.name === 'BEGIN') depth++;
+      else if (p.name === 'END' && depth) depth--;
+      else if (p.name === 'END') {
+        const ridLine = block.map(Lines.parse).find(x => x.name === 'RECURRENCE-ID');
+        if (ridLine) { if (dropRid === null || +this.real(this.date(ridLine)) !== dropRid) out.push(...block); block = null; continue; }
+        let seq = 0, d = 0; const kept = [];
+        for (const b of block.slice(1, -1)) {
+          const q = Lines.parse(b);
+          if (q.name === 'BEGIN') d++;
+          const top = d === 0;
+          if (q.name === 'END') d--;
+          if (top && q.name === 'SEQUENCE') { seq = +q.value || 0; continue; }
+          if (top && (['DTSTAMP', 'LAST-MODIFIED'].includes(q.name) || q.name in set || (q.name === 'DURATION' && 'DTEND' in set))) continue;
+          kept.push(b);
+        }
+        out.push('BEGIN:VEVENT', 'DTSTAMP:' + this.now(), 'LAST-MODIFIED:' + this.now(), 'SEQUENCE:' + (seq + 1), ...Object.values(set).filter(Boolean), ...extra, ...kept, 'END:VEVENT');
+        block = null;
+      }
+    }
+    return Lines.fold(out);
+  }
+};
+
+// ---------- vCard ----------
+const Vcard = {
+  read(item) {
+    const c = { item, phones: [], mails: [], addresses: [], urls: [], name: '', org: '', note: '', bday: '', first: '', last: '', photo: '' };
+    const all = Lines.unfold(item.data).map(raw => ({ raw, ...Lines.parse(raw) }));
+    const label = l => { const x = all.find(y => l.group && y.group === l.group && y.name === 'X-ABLABEL'); return x ? Lines.unesc(x.value).replace(/^_\$!<(.*)>!\$_$/, '$1') : (l.params.TYPE || '').split(',').find(t => !/^(pref|voice|internet)$/i.test(t)) || ''; };
+    for (const l of all) {
+      const v = Lines.unesc(l.value);
+      if (l.name === 'FN') c.name = v;
+      else if (l.name === 'N') [c.last, c.first] = Lines.split(l.value);
+      else if (l.name === 'ORG') c.org = Lines.split(l.value).filter(Boolean).join(', ');
+      else if (l.name === 'TEL') c.phones.push({ raw: l.raw, value: v, label: label(l) });
+      else if (l.name === 'EMAIL') c.mails.push({ raw: l.raw, value: v, label: label(l) });
+      else if (l.name === 'ADR') c.addresses.push({ value: (a => [a[2], [a[5], a[3]].filter(Boolean).join(' '), a[6]].filter(Boolean).join('\n'))(Lines.split(l.value)), label: label(l) });
+      else if (l.name === 'URL') c.urls.push({ value: v, label: label(l) });
+      else if (l.name === 'NOTE') c.note = v;
+      else if (l.name === 'BDAY') c.bday = v.replace(/^(\d{4})-?(\d\d)-?(\d\d).*/, '$1-$2-$3');
+      else if (l.name === 'PHOTO' && /^(b|base64)$/i.test(l.params.ENCODING || '')) c.photo = 'data:image/jpeg;base64,' + l.value.replace(/[^A-Za-z0-9+/=]/g, '');
+      else if (l.name === 'X-ADDRESSBOOKSERVER-KIND' && /group/i.test(v)) c.group = true;
+    }
+    c.name = c.name || [c.first, c.last].filter(Boolean).join(' ') || c.org || (c.mails[0] || {}).value || 'Ohne Name';
+    c.sort = (c.last || c.name).trim().toLocaleLowerCase('de');
+    return c;
+  },
+  // f: {first,last,org,note,bday,phones:[{raw?,value}],mails:[...]}
+  write(f, old) {
+    const base = old ? Lines.unfold(old) : ['BEGIN:VCARD', 'VERSION:3.0', 'PRODID:-//CloudDeck//DE', 'UID:' + crypto.randomUUID().toUpperCase(), 'END:VCARD'];
+    const was = old ? this.read({ data: old }) : {}, e = Lines.esc, out = [], gone = new Set();
+    const keep = new Map([...f.phones, ...f.mails].filter(x => x.raw).map(x => [x.raw, x.value]));
+    const full = [f.first, f.last].filter(Boolean).join(' ') || f.org || (f.mails.find(m => m.value) || {}).value || 'Ohne Name';
+    let hasN = false;
+    for (const raw of base) {
+      const p = Lines.parse(raw);
+      if (p.name === 'END') continue;
+      if (p.name === 'FN') continue;
+      if (p.name === 'N') { const n = p.value.match(/(?:\\.|[^;\\])*(?:;|$)/g).map(x => x.replace(/;$/, '')); out.push('N:' + [e(f.last), e(f.first), n[2] || '', n[3] || '', n[4] || ''].join(';')); hasN = true; continue; }
+      if (p.name === 'TEL' || p.name === 'EMAIL') { const v = keep.get(raw); if (!v) { if (p.group) gone.add(p.group); continue; } out.push(raw.slice(0, raw.length - p.value.length) + e(v)); continue; }
+      if (p.name === 'ORG' && f.org !== was.org) continue;
+      if (p.name === 'NOTE' && f.note !== was.note) continue;
+      if (p.name === 'BDAY' && f.bday !== was.bday) continue;
+      if (p.name === 'REV') continue;
+      out.push(raw);
+    }
+    if (!hasN) out.push(`N:${e(f.last)};${e(f.first)};;;`);
+    out.push('FN:' + e(full));
+    if (f.org && f.org !== was.org) out.push('ORG:' + e(f.org) + ';');
+    if (f.note && f.note !== was.note) out.push('NOTE:' + e(f.note));
+    if (f.bday && f.bday !== was.bday) out.push('BDAY;VALUE=date:' + f.bday);
+    for (const x of f.phones) if (!x.raw && x.value) out.push('TEL;type=CELL;type=VOICE:' + e(x.value));
+    for (const x of f.mails) if (!x.raw && x.value) out.push('EMAIL;type=INTERNET;type=HOME:' + e(x.value));
+    return Lines.fold([...out.filter(l => { const g = Lines.parse(l).group; return !g || !gone.has(g); }), 'REV:' + new Date().toISOString().slice(0, 19) + 'Z', 'END:VCARD']);
+  }
+};

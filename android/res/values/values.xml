@@ -1,0 +1,9 @@
+<resources>
+    <!-- GitHub-Projekt fuer Updates: konto/projekt. Leer = keine Update-Suche. -->
+    <string name="update_repo" translatable="false">mi-Ka/CloudDeck</string>
+    <color name="blau">#0062CC</color>
+    <style name="App" parent="android:Theme.DeviceDefault.DayNight">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+    </style>
+</resources>
