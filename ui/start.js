@@ -28,7 +28,7 @@ async function warm() {
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden && active === MailView) MailView.keep(); });
 // Benachrichtigung angetippt, waehrend die Oberflaeche schon laeuft.
-window.__openMail = guard(async () => { if (active === MailView && MailView.ready) await MailView.openWanted(); });
+window.__openMail = guard(async () => { if (active === MailView && MailView.ready) if (await MailView.openWanted()) await MailView.load(true); });
 // Zurueck-Taste auf Android: true = hier behandelt.
 window.__back = () => {
   if (closeMenu()) return true;

@@ -60,9 +60,9 @@ const MailView = {
     clearInterval(this.timer);
     this.timer = setInterval(() => { if (this.folder && !document.hidden && !this.query && !this.filter && !this.folder.virtual && !this.drag && !this.swipe && !document.querySelector('.menu') && this.listBox.scrollTop < 50) this.load(true).catch(e => console.warn(e.message)); }, 60000);
     if (known) {
-      if (this.listBox.scrollTop < 50 || this.sorting) await this.load(true); else this.badge().catch(e => console.warn(e.message));
+      this.ready = true; const opened = await this.openWanted().catch(fail); if (run !== this.run) return;
+      if (opened || !this.rows.length || this.listBox.scrollTop < 50 || this.sorting) await this.load(true); else this.badge().catch(e => console.warn(e.message));
       if (run !== this.run) return;
-      this.ready = true; await this.openWanted();
       if (Date.now() - this.counted < 300000) return;
       await this.loadFolders(); if (run !== this.run) return;
       if (!this.folder.virtual && !this.folders.includes(this.folder)) { this.folder = this.byRole('inbox') || this.folders[0]; await this.load(); }
@@ -75,16 +75,28 @@ const MailView = {
     }
     this.counted = Date.now(); this.countAll().then(() => this.keep()).catch(e => console.warn(e.message));
   },
-  // Mail aus einer angetippten Benachrichtigung.
+  // Mail aus einer angetippten Benachrichtigung. Sie wird direkt ueber ihre Nummer geholt: Die Liste kann noch alt sein oder gerade
+  // von einem anderen Ladevorgang abgeloest werden. Liefert true, wenn danach die Liste abzugleichen ist.
   async openWanted() {
-    const uid = await Native.call('wanted'), inbox = this.byRole('inbox'), find = () => this.rows.find(r => r.uid === uid);
-    if (!uid) return;
-    closeMenu(); this.closeSwipe(true);
-    if (this.folder !== inbox || this.cat || this.query || this.filter) { this.folder = inbox; this.cat = this.query = this.filter = this.search.value = ''; this.drawSide(); await this.load(); }
-    else if (!find()) await this.load(true);
-    if (this.picking) this.pick(false);
-    const m = find();
-    if (m) await this.openMail(m); else toast('Diese E-Mail ist nicht mehr im Eingang.');
+    const uid = await Native.call('wanted'), inbox = this.byRole('inbox'); if (!uid) return false;
+    const mine = this.wanting = {}, run = this.run, old = () => mine !== this.wanting || run !== this.run;
+    closeMenu(); this.closeSwipe(true); if (this.picking) this.pick(false);
+    if (this.folder !== inbox || this.cat || this.query || this.filter) {
+      this.token++; this.folder = inbox; this.cat = this.query = this.filter = this.search.value = ''; this.anchor = null;
+      this.uids = []; this.rows = []; this.next = 0; this.sorting = this.loading = false; this.listBox.replaceChildren(spinner()); this.drawSide(); this.drawTitle(); this.drawCats();
+    }
+    let m = this.rows.find(r => r.uid === uid);
+    if (!m) { this.clearDetail(); this.detail.replaceChildren(this.toolbar([]), spinner()); pane(2); }
+    try {
+      for (let i = 0; !m && i < 5; i++) {
+        if (i) await new Promise(r => setTimeout(r, 500 * i));
+        await Imap.run(inbox.raw, 'NOOP'); // erst danach kennt eine laenger offene Verbindung neue Mails
+        m = (await Imap.list(inbox.raw, [uid])).find(r => r.uid === uid);
+        if (old()) return false;
+      }
+    } catch (e) { if (!old()) { this.clearDetail(); pane(1); } throw e; }
+    if (m) await this.openMail(m); else { this.clearDetail(); pane(1); toast('Diese E-Mail ist nicht mehr im Eingang.'); }
+    return !old();
   },
   hide() { this.keep(); this.run = null; this.ready = this.loading = false; this.closeSwipe(true); clearInterval(this.timer); clearTimeout(this.flagTimer); this.token++; closeMenu(); },
   back() { if (!this.picking) return false; this.pick(false); return true; },
