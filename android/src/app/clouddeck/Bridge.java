@@ -30,6 +30,8 @@ class Bridge {
     private volatile boolean polling;
     /** Mail, deren Benachrichtigung angetippt wurde. */
     volatile long wanted;
+    /** Oder: auf der iCloud-Startseite angetippte Mail, siehe ui/icloud.js. */
+    volatile String wantedText;
 
     Bridge(MainActivity app) {
         this.app = app;
@@ -121,7 +123,7 @@ class Bridge {
                 return true;
             }
             case "logout": forget(); return true;
-            case "wanted": { long uid = wanted; wanted = 0; return uid; }
+            case "wanted": { long uid = wanted; String text = wantedText; wanted = 0; wantedText = null; if (uid == 0 && text != null) return text; return uid; }
             case "push": return push(a);
             case "web": app.openOnWeb(a.getString("service")); return true;
             case "map": app.openMap(a.getString("query")); return true;

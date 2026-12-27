@@ -37,6 +37,7 @@ namespace CloudDeck
         public Action<string> OpenWeb = delegate { }, OpenMap = delegate { };
         public Action<List<Preview>, int> Arrived = delegate { };
         public long Wanted; // Mail, deren Meldung angeklickt wurde
+        public string WantedText; // oder: auf der iCloud-Startseite angeklickte Mail, siehe ui/icloud.js
         long last = -1, validity;
         string Quiet { get { return Path.Combine(dir, "meldungen-aus"); } }
 
@@ -127,7 +128,7 @@ namespace CloudDeck
                     await Task.Run(delegate { Net test = new Net(neu); try { test.Imap("INBOX", "NOOP", null); } finally { test.Close(); } });
                     neu.Save(dir); Use(neu); Stand.Clear(dir); AccountChanged(core); Poll();
                     return true;
-                case "wanted": long uid = Wanted; Wanted = 0; return uid;
+                case "wanted": long uid = Wanted; string text = WantedText; Wanted = 0; WantedText = null; if (uid == 0 && text != null) return text; return uid;
                 case "push":
                     if (a.ContainsKey("on")) { if ((bool)a["on"]) File.Delete(Quiet); else File.WriteAllText(Quiet, ""); }
                     return new { on = !File.Exists(Quiet) };

@@ -37,7 +37,11 @@ import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import org.json.JSONArray;
+import org.json.JSONException;
 
 /** Zeigt das originale iCloud.com; Cookies bleiben dauerhaft im privaten App-Speicher. */
 public class MainActivity extends Activity {
@@ -154,7 +158,7 @@ public class MainActivity extends Activity {
                 Uri uri = request.getUrl();
                 int own = request.isForMainFrame() ? localIndex(uri) : -1;
                 if (own >= 0) {
-                    open(own);
+                    openLocal(own);
                     return true;
                 }
                 // Ein Ort, den eine iCloud-Seite verlinkt, geht zur Navigation an die Karten-App. Innerhalb von „Karten“ bleibt alles in der App.
@@ -187,17 +191,14 @@ public class MainActivity extends Activity {
                 returning = true;
                 timer.post(() -> {
                     if (isDestroyed()) return;
-                    if (web.getVisibility() == View.VISIBLE) open(own);
-                    if (web.canGoBack()) web.goBack();
-                    timer.postDelayed(() -> {
-                        returning = false;
-                        if (!isDestroyed() && localIndex(Uri.parse(String.valueOf(web.getUrl()))) >= 0) web.loadUrl(WEB);
-                    }, 1500);
+                    if (web.getVisibility() == View.VISIBLE) openLocal(own);
+                    goBackFromLocal(0);
                 });
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                view.evaluateJavascript(clickNote(), null);
                 CookieManager.getInstance().flush();
             }
 
@@ -325,6 +326,47 @@ public class MainActivity extends Activity {
         if (!"https".equals(uri.getScheme()) || host == null) return false;
         for (String own : OWN_HOSTS) if (host.equals(own) || host.endsWith("." + own)) return true;
         return false;
+    }
+
+    /** Bringt die iCloud-Seite dorthin zurück, wo sie vor dem Wechsel stand. */
+    private void goBackFromLocal(int round) {
+        if (isDestroyed()) return;
+        boolean there = localIndex(Uri.parse(String.valueOf(web.getUrl()))) < 0;
+        if (there || round == 40) {
+            returning = false;
+            if (!there) web.loadUrl(WEB);
+            return;
+        }
+        if (round % 10 == 0 && web.canGoBack()) web.goBack();
+        timer.postDelayed(() -> goBackFromLocal(round + 1), 50);
+    }
+
+    private String note;
+    /** Merkt sich auf der iCloud-Startseite die zuletzt angetippte Mail. */
+    private String clickNote() {
+        if (note != null) return note;
+        try (InputStream in = getAssets().open("icloud.js")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] part = new byte[4096];
+            for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
+            return note = out.toString("UTF-8");
+        } catch (IOException e) {
+            return note = "";
+        }
+    }
+
+    /** Eigene Ansicht statt iCloud.com; wurde dort eine Mail angetippt, wird genau sie geöffnet. */
+    private void openLocal(int index) {
+        if (index != 0) { open(index); return; }
+        web.evaluateJavascript("window.__cloudDeckMail?__cloudDeckMail():''", json -> {
+            if (isDestroyed()) return;
+            String mail = "";
+            try { mail = new JSONArray("[" + json + "]").optString(0); } catch (JSONException e) { /* dann nur die Mail-Ansicht */ }
+            boolean loaded = localLoaded;
+            if (!mail.isEmpty()) { bridge.wanted = 0; bridge.wantedText = mail; }
+            open(0);
+            if (loaded && !mail.isEmpty()) local.evaluateJavascript("window.__openMail&&__openMail()", null);
+        });
     }
 
     /** Führt die Adresse zu einem Dienst, den CloudDeck selbst anzeigt? Liefert dessen Nummer oder -1. */

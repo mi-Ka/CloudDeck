@@ -364,9 +364,14 @@ namespace CloudDeck
 
         void OpenMail(long uid)
         {
-            Service mail = services.Find(delegate(Service x) { return x.App == "mail"; });
-            bridge.Wanted = uid;
+            bridge.Wanted = uid; bridge.WantedText = null;
             ShowWindow();
+            ShowWanted();
+        }
+
+        void ShowWanted()
+        {
+            Service mail = services.Find(delegate(Service x) { return x.App == "mail"; });
             Select(mail);
             if (mail.View == null || mail.View.CoreWebView2 == null) return; // fragt nach dem Laden selbst
             if (Local.Is(mail.View.CoreWebView2.Source)) mail.View.CoreWebView2.ExecuteScriptAsync("window.__openMail&&__openMail()");
@@ -420,6 +425,7 @@ namespace CloudDeck
             try
             {
                 await view.EnsureCoreWebView2Async(await Env());
+                if (svc.App == null) await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(File.ReadAllText(Path.Combine(Application.StartupPath, "ui", "icloud.js")));
                 Configure(view, svc.App, svc.App == null ? svc.WebUrl : svc.Url);
                 if (svc.App != null)
                 {
@@ -442,10 +448,20 @@ namespace CloudDeck
         }
 
         // iCloud.com will Mail, Kalender oder Kontakte oeffnen: stattdessen die eigene Ansicht zeigen.
-        void ShowLocal(string app)
+        async void ShowLocal(string app, CoreWebView2 from)
         {
             Service x = services.Find(delegate(Service y) { return y.App == app; });
-            BeginInvoke((Action)delegate { if (!IsDisposed && !quitting) Select(x); });
+            string mail = null;
+            try { if (app == "mail") mail = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<string>(await from.ExecuteScriptAsync("window.__cloudDeckMail?__cloudDeckMail():''")); }
+            catch (Exception ex) { Debug.WriteLine(ex); } // dann eben nur die Mail-Ansicht
+            if (IsDisposed || quitting) return;
+            BeginInvoke((Action)delegate
+            {
+                if (IsDisposed || quitting) return;
+                if (string.IsNullOrEmpty(mail)) { Select(x); return; }
+                bridge.Wanted = 0; bridge.WantedText = mail;
+                ShowWanted();
+            });
         }
 
         // own: Dienst, der hier ausdruecklich online laufen darf (Zahnrad > "Auf iCloud.com oeffnen"). home: Rueckfallseite.
@@ -459,15 +475,21 @@ namespace CloudDeck
                 string app = Hosts.LocalApp(core.Source);
                 if (app == null || app == own || returning) return;
                 returning = true;
-                if (view.Visible) ShowLocal(app);
+                if (view.Visible) ShowLocal(app, core);
                 try
                 {
                     await Task.Delay(50);
                     if (view.IsDisposed) return;
-                    if (core.CanGoBack) { core.GoBack(); await Task.Delay(1500); }
-                    if (view.IsDisposed) return;
-                    app = Hosts.LocalApp(core.Source);
-                    if (app != null && app != own) core.Navigate(home);
+                    // Nur so lange warten, bis die Seite zurueck ist: Der naechste Klick kann sofort kommen.
+                    for (int i = 0; i < 40; i++)
+                    {
+                        app = Hosts.LocalApp(core.Source);
+                        if (app == null || app == own) return;
+                        if (i % 10 == 0 && core.CanGoBack) core.GoBack();
+                        await Task.Delay(50);
+                        if (view.IsDisposed) return;
+                    }
+                    core.Navigate(home);
                 }
                 catch (Exception ex) { Debug.WriteLine(ex); }
                 finally { returning = false; }
@@ -483,7 +505,7 @@ namespace CloudDeck
                 if (app != null && app != own)
                 {
                     e.Cancel = true;
-                    ShowLocal(app);
+                    ShowLocal(app, core);
                     PopupForm popup = view.FindForm() as PopupForm;
                     if (popup != null && core.Source == "about:blank") popup.BeginInvoke((Action)popup.Close);
                     return;
@@ -492,7 +514,7 @@ namespace CloudDeck
                 e.Cancel = true;
                 if (e.IsUserInitiated) Hosts.OpenExternally(e.Uri);
             };
-            core.NewWindowRequested += delegate(object o, CoreWebView2NewWindowRequestedEventArgs e) { OnNewWindow(e, own); };
+            core.NewWindowRequested += delegate(object o, CoreWebView2NewWindowRequestedEventArgs e) { OnNewWindow(e, own, core); };
             core.FrameNavigationStarting += delegate(object o, CoreWebView2NavigationStartingEventArgs e)
             {
                 // E-Mail-Inhalte duerfen in ihrem Rahmen keine anderen Seiten laden.
@@ -508,10 +530,10 @@ namespace CloudDeck
             view.KeyDown += OnKeys;
         }
 
-        async void OnNewWindow(CoreWebView2NewWindowRequestedEventArgs e, string own)
+        async void OnNewWindow(CoreWebView2NewWindowRequestedEventArgs e, string own, CoreWebView2 from)
         {
             string app = Hosts.LocalApp(e.Uri);
-            if (app != null && app != own) { e.Handled = true; ShowLocal(app); return; }
+            if (app != null && app != own) { e.Handled = true; ShowLocal(app, from); return; }
             if (!Hosts.IsApple(e.Uri))
             {
                 e.Handled = true;

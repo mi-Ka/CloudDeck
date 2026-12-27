@@ -78,26 +78,58 @@ const MailView = {
   },
   // Mail aus einer angetippten Benachrichtigung. Sie wird direkt ueber ihre Nummer geholt: Die Liste kann noch alt sein oder gerade
   // von einem anderen Ladevorgang abgeloest werden. Liefert true, wenn danach die Liste abzugleichen ist.
+  // Statt der Nummer kann auch ein Text kommen: Absender, Betreff und Uhrzeit einer Mail, die auf der iCloud-Startseite angeklickt wurde.
   async openWanted() {
-    const uid = await Native.call('wanted'), inbox = this.byRole('inbox'); if (!uid) return false;
+    const uid = await Native.call('wanted'), inbox = this.byRole('inbox'), find = typeof uid === 'string' && uid ? JSON.parse(uid) : null; if (!uid) return false;
     const mine = this.wanting = {}, run = this.run, old = () => mine !== this.wanting || run !== this.run;
     closeMenu(); this.closeSwipe(true); if (this.picking) this.pick(false);
     if (this.folder !== inbox || this.cat || this.query || this.filter) {
       this.token++; this.folder = inbox; this.cat = this.query = this.filter = this.search.value = ''; this.anchor = null;
       this.uids = []; this.rows = []; this.next = 0; this.sorting = this.loading = false; this.listBox.replaceChildren(spinner()); this.drawSide(); this.drawTitle(); this.drawCats();
     }
-    let m = this.rows.find(r => r.uid === uid);
+    let m = find ? this.pickRow(find, this.rows, true) : this.rows.find(r => r.uid === uid);
     if (!m) { this.clearDetail(); this.detail.replaceChildren(this.toolbar([]), spinner()); pane(2); }
     try {
-      for (let i = 0; !m && i < 5; i++) {
+      if (find && !m) {
+        const hit = await this.seek(find, inbox, old); if (old()) return false;
+        if (hit && hit.folder !== inbox) { this.token++; this.folder = hit.folder; this.uids = []; this.rows = []; this.next = 0; this.listBox.replaceChildren(spinner()); this.drawSide(); this.drawTitle(); this.drawCats(); }
+        m = hit && hit.m;
+      }
+      for (let i = 0; !find && !m && i < 5; i++) {
         if (i) await new Promise(r => setTimeout(r, 500 * i));
         await Imap.run(inbox.raw, 'NOOP'); // erst danach kennt eine laenger offene Verbindung neue Mails
         m = (await Imap.list(inbox.raw, [uid])).find(r => r.uid === uid);
         if (old()) return false;
       }
     } catch (e) { if (!old()) { this.clearDetail(); pane(1); } throw e; }
-    if (m) await this.openMail(m); else { this.clearDetail(); pane(1); toast('Diese E-Mail ist nicht mehr im Eingang.'); }
+    if (m) await this.openMail(m); else { this.clearDetail(); pane(1); toast(find ? 'Diese E-Mail wurde nicht gefunden.' : 'Diese E-Mail ist nicht mehr im Eingang.'); }
     return !old();
+  },
+  // Passende Zeile aussuchen. sure: nur, wenn Absender und Uhrzeit stimmen und es genau eine ist.
+  pickRow(find, rows, sure) {
+    const plain = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase().replace(/^((re|aw|fwd?|wg)\s*:\s*)+/, '').replace(/^(kein betreff|ohne betreff|no subject)$/, '');
+    const who = plain(find.from), clock = find.time.match(/^(\d{1,2})[:.](\d\d)(?:\s*([ap])\.?m)?/i);
+    let hits = rows.filter(r => plain(r.subject) === plain(find.subject));
+    const from = hits.filter(r => r.from.some(a => plain(a.name) === who || plain(a.mail) === who));
+    if (from.length) hits = from; else if (sure) return; // iCloud kann den Namen aus den Kontakten zeigen
+    if (clock) {
+      const at = (clock[3] ? +clock[1] % 12 + (/p/i.test(clock[3]) ? 12 : 0) : +clock[1]) * 60 + +clock[2];
+      const near = hits.filter(r => Math.abs(r.date.getHours() * 60 + r.date.getMinutes() - at) <= 5 && Date.now() - r.date < 2 * 864e5);
+      if (near.length) hits = near; else if (sure) return;
+    }
+    return sure ? (hits.length === 1 ? hits[0] : undefined) : hits[find.skip] || hits[0];
+  },
+  // Erst die neuesten Mails im Eingang, dann der ganze Eingang, zuletzt die anderen Ordner: Die Startseite kann auch einen davon zeigen.
+  async seek(find, inbox, old) {
+    await Imap.run(inbox.raw, 'NOOP');
+    const words = (find.subject || find.from).replace(/^((re|aw|fwd?|wg)\s*:\s*)+/i, '');
+    for (const folder of [inbox, ...this.folders.filter(f => f !== inbox && !['trash', 'junk', 'drafts'].includes(f.role))]) {
+      const tries = folder === inbox ? [() => Imap.search(folder.raw, '')] : []; tries.push(() => Imap.search(folder.raw, words));
+      for (const uids of tries) {
+        const m = this.pickRow(find, await Imap.list(folder.raw, (await uids()).slice(0, 60))); if (old()) return;
+        if (m) return { m, folder };
+      }
+    }
   },
   hide() { this.keep(); this.run = null; this.ready = this.loading = false; this.closeSwipe(true); clearInterval(this.timer); clearTimeout(this.flagTimer); this.token++; closeMenu(); },
   back() { if (!this.picking) return false; this.pick(false); return true; },

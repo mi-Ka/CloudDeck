@@ -4,7 +4,7 @@ iCloud als eigene App für Windows und Android. Kein Apple-Produkt.
 
 - **Mail, Kalender, Kontakte:** eigene Oberfläche, einmal mit App-Passwort verbunden
 - **Fotos, Drive, Notizen, Erinnerungen, Wo ist?, Pages, Numbers, Keynote:** das originale iCloud.com
-  Wer dort Mail, Kalender oder Kontakte anklickt, landet in der eigenen Oberfläche. Online öffnen sie sich nur über Zahnrad > „Auf iCloud.com öffnen“.
+  Wer dort Mail, Kalender oder Kontakte anklickt, landet in der eigenen Oberfläche; eine Mail auf der Startseite öffnet sich dort direkt. Online öffnen sie sich nur über Zahnrad > „Auf iCloud.com öffnen“.
 - **Karten:** Apples Karten im Web, ohne Anmeldung. Auf Android öffnen angetippte Adressen und Karten-Links die Karten-App des Handys, zum Beispiel zum Navigieren.
 
 ## Einrichten
