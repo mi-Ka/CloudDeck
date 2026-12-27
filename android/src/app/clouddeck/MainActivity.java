@@ -342,7 +342,7 @@ public class MainActivity extends Activity {
     }
 
     private String note;
-    /** Merkt sich auf der iCloud-Startseite die zuletzt angetippte Mail. */
+    /** Merkt sich auf der iCloud-Startseite die zuletzt angetippte Mail oder den Knopf für etwas Neues. */
     private String clickNote() {
         if (note != null) return note;
         try (InputStream in = getAssets().open("icloud.js")) {
@@ -355,17 +355,18 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Eigene Ansicht statt iCloud.com; wurde dort eine Mail angetippt, wird genau sie geöffnet. */
+    /** Eigene Ansicht statt iCloud.com; eine dort angetippte Mail oder ein neuer Eintrag öffnet sich direkt. */
     private void openLocal(int index) {
-        if (index != 0) { open(index); return; }
-        web.evaluateJavascript("window.__cloudDeckMail?__cloudDeckMail():''", json -> {
+        web.evaluateJavascript("window.__cloudDeckPick?__cloudDeckPick():''", json -> {
             if (isDestroyed()) return;
-            String mail = "";
-            try { mail = new JSONArray("[" + json + "]").optString(0); } catch (JSONException e) { /* dann nur die Mail-Ansicht */ }
+            String pick = "";
+            try { pick = new JSONArray("[" + json + "]").optString(0); } catch (JSONException e) { /* dann nur die Ansicht */ }
             boolean loaded = localLoaded;
-            if (!mail.isEmpty()) { bridge.wanted = 0; bridge.wantedText = mail; }
-            open(0);
-            if (loaded && !mail.isEmpty()) local.evaluateJavascript("window.__openMail&&__openMail()", null);
+            boolean create = pick.equals("create"), mail = !create && index == 0 && !pick.isEmpty();
+            bridge.create = create ? LOCAL[index] : null;
+            if (mail) { bridge.wanted = 0; bridge.wantedText = pick; }
+            open(index);
+            if (loaded && (create || mail)) local.evaluateJavascript(create ? "window.__create&&__create()" : "window.__openMail&&__openMail()", null);
         });
     }
 

@@ -46,7 +46,7 @@ if (-not (Test-Path $ico)) {
     "/out:$out\CloudDeck.exe" "/win32icon:$ico" "/win32manifest:$here\app.manifest" `
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
     "/r:$lib\Microsoft.Web.WebView2.Core.dll" "/r:$lib\Microsoft.Web.WebView2.WinForms.dll" $(if ($Test) { "/define:TEST" }) `
-    /r:System.Security.dll /r:System.Web.Extensions.dll "$here\CloudDeck.cs" "$here\Net.cs" "$here\Bridge.cs" "$here\Preview.cs"
+    /r:System.Security.dll /r:System.Web.Extensions.dll "$here\CloudDeck.cs" "$here\Net.cs" "$here\Bridge.cs" "$here\Preview.cs" "$here\Session.cs"
 if ($LASTEXITCODE) { throw "Kompilieren fehlgeschlagen ($LASTEXITCODE)" }
 Copy-Item "$lib\*.dll" $out -Force
 New-Item -ItemType Directory -Force "$out\ui" | Out-Null

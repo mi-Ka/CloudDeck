@@ -218,6 +218,7 @@ namespace CloudDeck
         readonly RailButton reload = new RailButton();
         readonly NotifyIcon tray = new NotifyIcon();
         readonly Bridge bridge;
+        readonly Session session;
         readonly UnreadBadge badge = new UnreadBadge();
         readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 60000 };
         int unread;
@@ -233,12 +234,22 @@ namespace CloudDeck
         {
             this.dataDir = dataDir;
             this.showMessage = showMessage;
+            session = new Session(dataDir);
             bridge = new Bridge(dataDir, this) { UnreadChanged = ShowUnread, AccountChanged = ReloadLocalViews, OpenWeb = OpenOnWeb, OpenMap = OpenOnMap, Arrived = Announce };
 #if TEST
             poll.Interval = 2000;
 #endif
             tray.BalloonTipClicked += delegate { long uid = tipMail; tipMail = 0; if (uid != 0) OpenMail(uid); else ShowWindow(); };
-            poll.Tick += delegate { bridge.Poll(); };
+            poll.Tick += delegate
+            {
+                bridge.Poll();
+                SaveSession();
+#if TEST
+                string quit = Path.Combine(dataDir, "beenden"), leave = Path.Combine(dataDir, "abmelden");
+                if (File.Exists(quit)) { File.Delete(quit); Quit(); }
+                if (File.Exists(leave)) { File.Delete(leave); BeginInvoke((Action)async delegate { await SignOut(); }); }
+#endif
+            };
             Theme.Read();
             Text = "CloudDeck";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -272,7 +283,7 @@ namespace CloudDeck
             menu.Items.Add("Öffnen", null, delegate { ShowWindow(); });
             menu.Items.Add("Abmelden und lokale Daten löschen …", null, async delegate { await SignOut(); });
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Beenden", null, delegate { quitting = true; Close(); });
+            menu.Items.Add("Beenden", null, delegate { Quit(); });
             tray.Icon = Icon; tray.Text = "CloudDeck"; tray.ContextMenuStrip = menu; tray.Visible = true;
             tray.MouseClick += delegate(object o, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowWindow(); };
 
@@ -366,15 +377,15 @@ namespace CloudDeck
         {
             bridge.Wanted = uid; bridge.WantedText = null;
             ShowWindow();
-            ShowWanted();
+            ShowWanted("mail", "window.__openMail&&__openMail()");
         }
 
-        void ShowWanted()
+        void ShowWanted(string app, string script)
         {
-            Service mail = services.Find(delegate(Service x) { return x.App == "mail"; });
+            Service mail = services.Find(delegate(Service x) { return x.App == app; });
             Select(mail);
             if (mail.View == null || mail.View.CoreWebView2 == null) return; // fragt nach dem Laden selbst
-            if (Local.Is(mail.View.CoreWebView2.Source)) mail.View.CoreWebView2.ExecuteScriptAsync("window.__openMail&&__openMail()");
+            if (Local.Is(mail.View.CoreWebView2.Source)) mail.View.CoreWebView2.ExecuteScriptAsync(script);
             else mail.View.CoreWebView2.Navigate(mail.Url);
         }
 
@@ -407,6 +418,21 @@ namespace CloudDeck
             return environment;
         }
 
+        Task SaveSession()
+        {
+            Service x = services.Find(delegate(Service y) { return y.View != null && y.View.CoreWebView2 != null; });
+            return x == null ? Task.FromResult(0) : session.Save(x.View.CoreWebView2);
+        }
+
+        async void Quit()
+        {
+            if (quitting) return;
+            quitting = true;
+            poll.Stop();
+            await Task.WhenAny(SaveSession(), Task.Delay(2000)); // haengt der Browser, trotzdem beenden
+            if (!IsDisposed) Close();
+        }
+
         async void Select(Service svc)
         {
             current = svc;
@@ -425,6 +451,7 @@ namespace CloudDeck
             try
             {
                 await view.EnsureCoreWebView2Async(await Env());
+                await session.Restore(view.CoreWebView2);
                 if (svc.App == null) await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(File.ReadAllText(Path.Combine(Application.StartupPath, "ui", "icloud.js")));
                 Configure(view, svc.App, svc.App == null ? svc.WebUrl : svc.Url);
                 if (svc.App != null)
@@ -439,7 +466,7 @@ namespace CloudDeck
             {
                 if (IsDisposed || quitting) return;
                 svc.View = null;
-                environment = null;
+                environment = null; session.Reset();
                 content.Controls.Remove(view);
                 view.Dispose();
                 MessageBox.Show(this, "Die Browser-Komponente (Microsoft Edge WebView2) konnte nicht gestartet werden.\n\n" + ex.Message,
@@ -451,16 +478,18 @@ namespace CloudDeck
         async void ShowLocal(string app, CoreWebView2 from)
         {
             Service x = services.Find(delegate(Service y) { return y.App == app; });
-            string mail = null;
-            try { if (app == "mail") mail = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<string>(await from.ExecuteScriptAsync("window.__cloudDeckMail?__cloudDeckMail():''")); }
-            catch (Exception ex) { Debug.WriteLine(ex); } // dann eben nur die Mail-Ansicht
+            string pick = null;
+            try { pick = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<string>(await from.ExecuteScriptAsync("window.__cloudDeckPick?__cloudDeckPick():''")); }
+            catch (Exception ex) { Debug.WriteLine(ex); } // dann eben nur die Ansicht
             if (IsDisposed || quitting) return;
             BeginInvoke((Action)delegate
             {
                 if (IsDisposed || quitting) return;
-                if (string.IsNullOrEmpty(mail)) { Select(x); return; }
-                bridge.Wanted = 0; bridge.WantedText = mail;
-                ShowWanted();
+                bridge.Create = pick == "create" ? app : null;
+                if (pick == "create") { ShowWanted(app, "window.__create&&__create()"); return; }
+                if (app != "mail" || string.IsNullOrEmpty(pick)) { Select(x); return; }
+                bridge.Wanted = 0; bridge.WantedText = pick;
+                ShowWanted(app, "window.__openMail&&__openMail()");
             });
         }
 
@@ -564,7 +593,7 @@ namespace CloudDeck
 
         void ResetViews()
         {
-            environment = null;
+            environment = null; session.Reset();
             foreach (Service x in services)
             {
                 if (x.View == null) continue;
@@ -583,6 +612,7 @@ namespace CloudDeck
             if (current.View == null || current.View.CoreWebView2 == null) return;
             try
             {
+                session.Forget();
                 await current.View.CoreWebView2.Profile.ClearBrowsingDataAsync();
                 bridge.Forget();
                 ResetViews();
@@ -620,6 +650,7 @@ namespace CloudDeck
             {
                 e.Cancel = true;
                 Hide();
+                SaveSession();
                 if (!hintShown)
                 {
                     hintShown = true; tipMail = 0;
