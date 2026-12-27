@@ -43,13 +43,16 @@ import java.io.IOException;
 public class MainActivity extends Activity {
     private static final int PICK_FILE = 1;
     private static final String[] NAMES = {"Mail", "Kalender", "Kontakte", "Fotos", "Drive", "Notizen",
-            "Erinnerungen", "Wo ist?", "Pages", "Numbers", "Keynote", "Startseite"};
+            "Erinnerungen", "Wo ist?", "Pages", "Numbers", "Keynote", "Startseite", "Karten"};
     private static final String[] PATHS = {"mail/", "calendar/", "contacts/", "photos/", "iclouddrive/", "notes/",
-            "reminders/", "find/", "pages/", "numbers/", "keynote/", ""};
+            "reminders/", "find/", "pages/", "numbers/", "keynote/", "", ""};
+    private static final int HOME = 11, MAPS = 12; // die Nummern sind gespeichert: Neues nur hinten anfuegen
     /** Die ersten drei laufen in der eigenen Oberflaeche mit App-Passwort. */
     private static final String[] LOCAL = {"mail", "calendar", "contacts"};
     private static final String ORIGIN = "https://clouddeck.example/";
     private static final String WEB = "https://www.icloud.com/";
+    /** Apples Karten im Web: ohne Anmeldung und ohne API-Schluessel. */
+    private static final String MAPS_WEB = "https://maps.apple.com/";
     private static final int[] ICONS = {R.drawable.ic_mail, R.drawable.ic_kalender, R.drawable.ic_kontakte, R.drawable.ic_fotos};
     private static final String[] OWN_HOSTS = {"icloud.com", "apple.com", "icloud-content.com", "icloud.com.cn", "apple.com.cn"};
 
@@ -58,7 +61,9 @@ public class MainActivity extends Activity {
     private WebView web, local;
     private TextView count;
     private Bridge bridge;
-    private boolean localLoaded;
+    private boolean localLoaded, returning;
+    /** Dienst, der ausdruecklich online laufen darf (Zahnrad > „Auf iCloud.com öffnen“). */
+    private String online;
     private final Handler timer = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override public void run() { bridge.poll(); timer.postDelayed(this, 60000); }
@@ -147,6 +152,21 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
+                int own = request.isForMainFrame() ? localIndex(uri) : -1;
+                if (own >= 0) {
+                    open(own);
+                    return true;
+                }
+                // Ein Ort, den eine iCloud-Seite verlinkt, geht zur Navigation an die Karten-App. Innerhalb von „Karten“ bleibt alles in der App.
+                String place = request.isForMainFrame() && request.hasGesture() && !MapLink.isMap(String.valueOf(view.getUrl())) ? MapLink.geo(uri.toString()) : null;
+                if (place != null) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(place)));
+                        return true;
+                    } catch (ActivityNotFoundException e) {
+                        return false; // keine Karten-App: Apples Karten hier zeigen
+                    }
+                }
                 if (!request.isForMainFrame() || isApple(uri)) return false;
                 String scheme = uri.getScheme();
                 if (request.hasGesture() && ("https".equals(scheme) || "http".equals(scheme) || "mailto".equals(scheme))) {
@@ -157,6 +177,23 @@ public class MainActivity extends Activity {
                     }
                 }
                 return true;
+            }
+
+            /** iCloud wechselt meist ohne neues Laden der Seite; dann meldet nur dieser Aufruf die neue Adresse. */
+            @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                int own = localIndex(Uri.parse(url));
+                if (own < 0 || returning) return;
+                returning = true;
+                timer.post(() -> {
+                    if (isDestroyed()) return;
+                    if (web.getVisibility() == View.VISIBLE) open(own);
+                    if (web.canGoBack()) web.goBack();
+                    timer.postDelayed(() -> {
+                        returning = false;
+                        if (!isDestroyed() && localIndex(Uri.parse(String.valueOf(web.getUrl()))) >= 0) web.loadUrl(WEB);
+                    }, 1500);
+                });
             }
 
             @Override
@@ -233,6 +270,7 @@ public class MainActivity extends Activity {
 
     void openOnWeb(String service) {
         runOnUiThread(() -> {
+            online = service;
             local.setVisibility(View.GONE);
             web.setVisibility(View.VISIBLE);
             web.loadUrl(WEB + service + "/");
@@ -241,12 +279,11 @@ public class MainActivity extends Activity {
 
     /** Zeigt einen Ort in der Karten-App des Geraets; ohne eine solche App Apples Karten im Browser. */
     void openMap(String query) {
-        String q = Uri.encode(query);
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(q.isEmpty() ? "geo:0,0" : "geo:0,0?q=" + q)));
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(MapLink.search("0,0", query))));
         } catch (ActivityNotFoundException e) {
             try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.apple.com/" + (q.isEmpty() ? "" : "search?query=" + q))));
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(MAPS_WEB + "search?query=" + Uri.encode(query))));
             } catch (ActivityNotFoundException x) {
                 throw new IllegalStateException("Keine Karten-App gefunden");
             }
@@ -290,22 +327,31 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    /** Führt die Adresse zu einem Dienst, den CloudDeck selbst anzeigt? Liefert dessen Nummer oder -1. */
+    private int localIndex(Uri uri) {
+        String host = uri.getHost();
+        if (!"https".equals(uri.getScheme()) || !("icloud.com".equals(host) || "www.icloud.com".equals(host) || "www.icloud.com.cn".equals(host))) return -1;
+        String first = uri.getPathSegments().isEmpty() ? "" : uri.getPathSegments().get(0);
+        for (int i = 0; i < LOCAL.length; i++) if (LOCAL[i].equalsIgnoreCase(first)) return LOCAL[i].equals(online) ? -1 : i;
+        return -1;
+    }
+
     private void open(int index) {
         Store.prefs(this).edit().putInt("dienst", index).apply();
         for (int i = 0; i < tabs.length; i++) paint(tabs[i], i == Math.min(index, ICONS.length));
         boolean own = index < LOCAL.length;
         local.setVisibility(own ? View.VISIBLE : View.GONE);
         web.setVisibility(own ? View.GONE : View.VISIBLE);
-        if (!own) web.loadUrl(WEB + PATHS[index]);
+        if (!own) { online = null; web.loadUrl(index == MAPS ? MAPS_WEB : WEB + PATHS[index]); }
         else if (localLoaded) local.evaluateJavascript("location.hash='" + LOCAL[index] + "'", null);
         else { localLoaded = true; local.loadUrl(ORIGIN + "index.html#" + LOCAL[index]); }
     }
 
     private void showMore(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        for (int i = ICONS.length; i < NAMES.length; i++) {
+        for (int i = ICONS.length; i <= HOME; i++) {
             menu.getMenu().add(0, i, i, NAMES[i]);
-            if (NAMES[i].equals("Wo ist?")) menu.getMenu().add(0, 103, i, "Karten");
+            if (NAMES[i].equals("Wo ist?")) menu.getMenu().add(0, MAPS, i, NAMES[MAPS]);
         }
         menu.getMenu().add(1, 100, 100, "Neu laden");
         if (!getString(R.string.update_repo).isEmpty()) menu.getMenu().add(1, 102, 100, "Nach Updates suchen");
@@ -313,9 +359,6 @@ public class MainActivity extends Activity {
         menu.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 100) (local.getVisibility() == View.VISIBLE ? local : web).reload();
             else if (item.getItemId() == 101) confirmSignOut();
-            else if (item.getItemId() == 103) {
-                try { openMap(""); } catch (IllegalStateException e) { toast(e.getMessage()); }
-            }
             else if (item.getItemId() == 102) checkForUpdate();
             else open(item.getItemId());
             return true;
@@ -360,7 +403,7 @@ public class MainActivity extends Activity {
                     web.clearCache(true);
                     CookieManager.getInstance().removeAllCookies(ok -> {
                         CookieManager.getInstance().flush();
-                        open(NAMES.length - 1);
+                        open(HOME);
                     });
                 }).show();
     }

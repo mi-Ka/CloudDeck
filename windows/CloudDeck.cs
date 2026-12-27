@@ -55,6 +55,16 @@ namespace CloudDeck
             return false;
         }
 
+        // Fuehrt die Adresse zu einem Dienst, den CloudDeck selbst anzeigt? Liefert mail, calendar, contacts oder null.
+        public static string LocalApp(string url)
+        {
+            Uri u;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u) || u.Scheme != "https") return null;
+            if (u.Host != "icloud.com" && u.Host != "www.icloud.com" && u.Host != "www.icloud.com.cn") return null;
+            string first = u.AbsolutePath.Trim('/').Split('/')[0].ToLowerInvariant();
+            return first == "mail" || first == "calendar" || first == "contacts" ? first : null;
+        }
+
         public static void OpenExternally(string url)
         {
             Uri u;
@@ -410,7 +420,7 @@ namespace CloudDeck
             try
             {
                 await view.EnsureCoreWebView2Async(await Env());
-                Configure(view);
+                Configure(view, svc.App, svc.App == null ? svc.WebUrl : svc.Url);
                 if (svc.App != null)
                 {
                     view.CoreWebView2.SetVirtualHostNameToFolderMapping(Local.Host, Path.Combine(Application.StartupPath, "ui"), CoreWebView2HostResourceAccessKind.DenyCors);
@@ -431,9 +441,37 @@ namespace CloudDeck
             }
         }
 
-        void Configure(WebView2 view)
+        // iCloud.com will Mail, Kalender oder Kontakte oeffnen: stattdessen die eigene Ansicht zeigen.
+        void ShowLocal(string app)
+        {
+            Service x = services.Find(delegate(Service y) { return y.App == app; });
+            BeginInvoke((Action)delegate { if (!IsDisposed && !quitting) Select(x); });
+        }
+
+        // own: Dienst, der hier ausdruecklich online laufen darf (Zahnrad > "Auf iCloud.com oeffnen"). home: Rueckfallseite.
+        void Configure(WebView2 view, string own, string home)
         {
             CoreWebView2 core = view.CoreWebView2;
+            bool returning = false;
+            // iCloud wechselt meist ohne neues Laden der Seite; dann meldet nur dieses Ereignis die neue Adresse.
+            core.SourceChanged += async delegate
+            {
+                string app = Hosts.LocalApp(core.Source);
+                if (app == null || app == own || returning) return;
+                returning = true;
+                if (view.Visible) ShowLocal(app);
+                try
+                {
+                    await Task.Delay(50);
+                    if (view.IsDisposed) return;
+                    if (core.CanGoBack) { core.GoBack(); await Task.Delay(1500); }
+                    if (view.IsDisposed) return;
+                    app = Hosts.LocalApp(core.Source);
+                    if (app != null && app != own) core.Navigate(home);
+                }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+                finally { returning = false; }
+            };
             // Der Edge-Passwortspeicher liegt verschluesselt im Windows-Benutzerkonto;
             // falls Apple doch eine neue Anmeldung will, sind die Felder schon ausgefuellt.
             core.Settings.IsPasswordAutosaveEnabled = true;
@@ -441,11 +479,20 @@ namespace CloudDeck
             core.Settings.IsStatusBarEnabled = false;
             core.NavigationStarting += delegate(object o, CoreWebView2NavigationStartingEventArgs e)
             {
+                string app = Hosts.LocalApp(e.Uri);
+                if (app != null && app != own)
+                {
+                    e.Cancel = true;
+                    ShowLocal(app);
+                    PopupForm popup = view.FindForm() as PopupForm;
+                    if (popup != null && core.Source == "about:blank") popup.BeginInvoke((Action)popup.Close);
+                    return;
+                }
                 if (Hosts.IsApple(e.Uri) || Local.Is(e.Uri)) return;
                 e.Cancel = true;
                 if (e.IsUserInitiated) Hosts.OpenExternally(e.Uri);
             };
-            core.NewWindowRequested += OnNewWindow;
+            core.NewWindowRequested += delegate(object o, CoreWebView2NewWindowRequestedEventArgs e) { OnNewWindow(e, own); };
             core.FrameNavigationStarting += delegate(object o, CoreWebView2NavigationStartingEventArgs e)
             {
                 // E-Mail-Inhalte duerfen in ihrem Rahmen keine anderen Seiten laden.
@@ -461,8 +508,10 @@ namespace CloudDeck
             view.KeyDown += OnKeys;
         }
 
-        async void OnNewWindow(object sender, CoreWebView2NewWindowRequestedEventArgs e)
+        async void OnNewWindow(CoreWebView2NewWindowRequestedEventArgs e, string own)
         {
+            string app = Hosts.LocalApp(e.Uri);
+            if (app != null && app != own) { e.Handled = true; ShowLocal(app); return; }
             if (!Hosts.IsApple(e.Uri))
             {
                 e.Handled = true;
@@ -475,7 +524,7 @@ namespace CloudDeck
             {
                 f.Show();
                 await f.View.EnsureCoreWebView2Async(await Env());
-                Configure(f.View);
+                Configure(f.View, own, services[0].WebUrl);
                 f.View.CoreWebView2.WindowCloseRequested += delegate { f.Close(); };
                 f.View.CoreWebView2.DocumentTitleChanged += delegate { f.Text = f.View.CoreWebView2.DocumentTitle; };
                 e.NewWindow = f.View.CoreWebView2;
