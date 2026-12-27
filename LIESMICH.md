@@ -58,6 +58,12 @@ als `CloudDeck-<versionCode>.apk` an ein neues GitHub-Release hängen.
 - **Mails filtern:** Der Filterknopf schaltet den zuletzt gewählten Filter ein und aus. „Gefiltert nach“ antippen, um ihn zu ändern.
 - **Kategorien, VIP, Markiert:** links unter dem Eingang. Rechtsklick oder langes Drücken auf eine Mail macht den Absender zum VIP
   oder ordnet ihn fest einer Kategorie zu. „Markiert“ zeigt Mails aus allen Ordnern außer Spam und Papierkorb.
+- **Jahresansicht:** Tage mit Terminen sind eingefärbt. Klick zeigt die Termine, Doppelklick öffnet den Tag. Auf dem Handy öffnet Antippen den Monat.
+- **Blättern:** Mausrad im Monat und Jahr, waagerecht (oder Umschalt + Mausrad) in Tag und Woche, auf Handy und Tablet wischen. Der kleine Monatskalender steht in der Seitenleiste.
+- **Termin kürzen oder verlängern (PC):** in Tag und Woche am oberen oder unteren Rand ziehen. Serien und Termine mit Teilnehmern sind davon ausgenommen.
+- **Termine suchen:** Lupe oben rechts, sucht in Titel, Ort und Notizen aller eingeblendeten Kalender.
+- **Tasten im Kalender:** Strg+1 bis 4 = Tag, Woche, Monat, Jahr; Strg+T = heute; Strg+Umschalt+T = Gehe zu Datum; Strg+F = Suche; Strg+N = neuer Termin; Pfeile blättern.
+- **Feiertage** in Deutschland berechnet die App selbst; regionale sind gekennzeichnet. Kalenderwochen und Jahresfarben lassen sich im Zahnrad-Menü umschalten.
 - **Geburtstage im Kalender** kommen aus den Kontakten, auch ohne Jahreszahl. Links lassen sie sich ausblenden.
 - **Zahnrad:** Aktualisieren, Einstellungen, Kategorien ausblenden, Papierkorb und Spam leeren.
 - **Spaltenbreite:** am Rand der Spalte ziehen; Doppelklick stellt die alte Breite wieder her.

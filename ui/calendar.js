@@ -5,12 +5,12 @@ const CalendarView = {
   cals: [], hidden: new Set(JSON.parse(localStorage.getItem('kalender-aus') || '[]')), mode: localStorage.getItem('kalender-ansicht') || 'month', cursor: new Date(), events: [], births: null, months: new Map(), month: '', loaded: 0, token: 0, drag: null, picked: null, clip: null, timer: null,
   async show(app) {
     this.side = h('nav', { class: 'side', 'aria-label': 'Kalender' });
-    this.title = h('h1', {}); this.grid = h('div', { class: 'grid' }); this.agenda = h('div', { class: 'agenda' });
-    this.modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'Ansicht' }, [['day', 'Tag'], ['two', '2 Tage'], ['week', 'Woche'], ['month', 'Monat']].map(([m, t]) => h('button', { type: 'button', 'data-mode': m, onclick: guard(() => { this.mode = m; localStorage.setItem('kalender-ansicht', m); return this.look(); }) }, t)));
+    this.title = h('h1', {}); this.grid = h('div', { class: 'grid' }); this.agenda = h('div', { class: 'agenda' }); this.leafBox = h('div', { class: 'leaf' }); this.leafKey = ''; this.bindTurning(this.grid);
+    this.modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'Ansicht' }, [['day', 'Tag'], ['two', '2 Tage'], ['week', 'Woche'], ['month', 'Monat'], ['year', 'Jahr']].map(([m, t]) => h('button', { type: 'button', 'data-mode': m, onclick: guard(() => { this.setMode(m); return this.look(); }) }, t)));
     this.strip = h('div', { class: 'strip', role: 'group', 'aria-label': 'Woche' });
     app.replaceChildren(this.side, h('section', { class: 'cal' }, h('header', {}, iconButton('back', 'Kalenderliste', () => pane(0), { class: 'ib phone' }), sideToggle('back'), this.title,
-      iconButton('back', 'Zurück blättern', guard(() => this.step(-1))), h('button', { type: 'button', class: 'pill', onclick: guard(() => { this.cursor = new Date(); return this.look(); }) }, 'Heute'), iconButton('next', 'Weiter blättern', guard(() => this.step(1))),
-      iconButton('plus', 'Neuer Termin', () => this.edit(null, this.cursor))), this.modes, this.strip, this.grid, this.agenda));
+      iconButton('back', 'Zurück blättern', guard(() => this.step(-1)), { class: 'ib turn' }), h('button', { type: 'button', class: 'pill', onclick: guard(() => { this.cursor = new Date(); return this.look(); }) }, 'Heute'), iconButton('next', 'Weiter blättern', guard(() => this.step(1)), { class: 'ib turn' }), iconButton('search', 'Termine suchen', () => this.openFind()),
+      iconButton('plus', 'Neuer Termin', () => this.edit(null, this.cursor))), this.modes, this.strip, this.grid, this.agenda, this.buildFind()));
     pane(1);
     this.grid.replaceChildren(spinner());
     const [cals, months] = await Promise.all([Cache.get('kalender'), Cache.get('termine')]);
@@ -43,11 +43,11 @@ const CalendarView = {
     const item = c => h('label', { class: 'nav' }, h('input', { type: 'checkbox', class: 'check', checked: !this.hidden.has(c.url), style: `--c:${c.color}`, onchange: e => {
       if (e.target.checked) this.hidden.delete(c.url); else this.hidden.add(c.url);
       localStorage.setItem('kalender-aus', JSON.stringify([...this.hidden])); this.draw();
-    } }), c.gift && icon('gift'), h('span', {}, c.name));
-    this.side.replaceChildren(grip('side'), h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), h('button', { type: 'button', class: 'pill phone', onclick: () => pane(1) }, 'Fertig'), viewMenu(() => { this.loaded = 0; return this.resume(); })),
-      h('div', { class: 'rows' }, h('div', { class: 'section' }, h('h2', {}, 'Kalender')), this.cals.map(item), this.births && this.births.length ? [h('h3', { class: 'sub' }, 'Aus Kontakten'), item(BDAY)] : null));
+    } }), c.gift ? icon('gift') : c.star && icon('star'), h('span', {}, c.name));
+    this.side.replaceChildren(grip('side'), h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), h('button', { type: 'button', class: 'pill phone', onclick: () => pane(1) }, 'Fertig'), viewMenu(() => { this.loaded = 0; return this.resume(); }, () => this.options())),
+      h('div', { class: 'rows' }, h('div', { class: 'section' }, h('h2', {}, 'Kalender')), this.cals.map(item), this.births && this.births.length || this.hasHolidays() ? h('h3', { class: 'sub' }, 'Andere') : null, this.births && this.births.length ? item(BDAY) : null, this.hasHolidays() ? item(HOLIDAYS) : null), this.leafBox);
   },
-  step(n) { const c = this.cursor, d = { day: 1, two: 2, week: 7 }[this.mode]; this.cursor = d ? new Date(c.getFullYear(), c.getMonth(), c.getDate() + d * n) : new Date(c.getFullYear(), c.getMonth() + n, 1); return this.look(); },
+  step(n) { this.picked = null; const c = this.cursor; if (this.mode === 'year') { this.cursor = new Date(c.getFullYear() + n, c.getMonth(), 1); return this.look(); } const d = { day: 1, two: 2, week: 7 }[this.mode]; this.cursor = d ? new Date(c.getFullYear(), c.getMonth(), c.getDate() + d * n) : new Date(c.getFullYear(), c.getMonth() + n, 1); return this.look(); },
   range(mode = this.mode) {
     const c = this.cursor, week = mode === 'week', first = week ? c : new Date(c.getFullYear(), c.getMonth(), 1);
     const from = new Date(first.getFullYear(), first.getMonth(), first.getDate() - (first.getDay() + 6) % 7);
@@ -56,7 +56,7 @@ const CalendarView = {
     return [from, new Date(from.getFullYear(), from.getMonth(), from.getDate() + days + 1), days];
   },
   // Blaettern und Umschalten: Innerhalb eines Monats ist alles schon da.
-  look() { if (this.month === this.key() && Date.now() - this.loaded < 60000) { this.draw(); return; } return this.load(); },
+  look() { if (this.month === (this.mode === 'year' ? 'y' + this.cursor.getFullYear() : this.key()) && Date.now() - this.loaded < 60000) { this.draw(); return; } return this.load(true); },
   key() { return this.cursor.getFullYear() + '-' + this.cursor.getMonth(); },
   expand(items, from, to) { return this.cals.flatMap(cal => (items[cal.url] || []).flatMap(i => Ical.instances(i, from, to).map(e => ({ ...e, cal })))).sort((a, b) => b.day - a.day || a.start - b.start); },
   // Termine eines Monatsblatts; bei einem Fehler bleibt fuer diesen Kalender der alte Stand.
@@ -68,7 +68,9 @@ const CalendarView = {
     Cache.set('termine', [...this.months]);
     return items;
   },
-  async load() {
+  async load(turning) {
+    if (!turning) this.allAt = 0; // nach Aenderungen sucht die Suche neu
+    if (this.mode === 'year') return this.loadYear();
     // Ein Monatsblatt besteht aus ganzen Wochen und enthaelt damit auch jede Woche und jeden Tag des Monats.
     const token = ++this.token, key = this.key(), [from, to] = this.range('month'), known = this.months.get(key), sign = x => JSON.stringify(x);
     if (key !== this.month) { this.month = key; this.picked = null; this.events = known ? this.expand(known, from, to) : []; }
@@ -94,7 +96,7 @@ const CalendarView = {
       const failed = []; await this.fetchMonth(key, from, to, failed); if (failed.length) this.months.delete(key);
     }
   },
-  on(day) { const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1); return [...this.birthsOn(day), ...this.events.filter(e => !this.hidden.has(e.cal.url) && e.start < next && (e.end > day || +e.start >= +day))]; },
+  on(day) { const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1); return [...this.birthsOn(day), ...this.holidaysOn(day), ...this.events.filter(e => !this.hidden.has(e.cal.url) && e.start < next && (e.end > day || +e.start >= +day))]; },
   time: d => d.toLocaleTimeString('de', { hour: '2-digit', minute: '2-digit' }),
   own: e => e.cal.writable && !e.people,
   movable: e => e.cal.writable && !e.people && !e.series,
@@ -103,7 +105,7 @@ const CalendarView = {
     const el = h('button', { type: 'button', class: 'ev' + (e.day ? ' full' : '') + (this.picked === e ? ' on' : ''), style: `--c:${e.cal.color}`, title: e.title, onclick: x => { x.stopPropagation(); this.details(e); }, ondblclick: x => x.stopPropagation(),
       oncontextmenu: x => { x.preventDefault(); x.stopPropagation(); this.menu(e, x.clientX, x.clientY); }, draggable: this.movable(e) && !touch(),
       ondragstart: x => { this.drag = { e, day, dy: x.clientY - x.currentTarget.getBoundingClientRect().top }; x.dataTransfer.effectAllowed = 'move'; x.dataTransfer.setData('text/plain', e.title); }, ondragend: () => { this.drag = null; } },
-    e.cal.gift ? icon('gift') : !roomy && !e.day && e.start >= day ? h('time', {}, this.time(e.start)) : null, h('span', {}, e.title),
+    e.cal.gift ? icon('gift') : e.cal.star ? icon('star') : !roomy && !e.day && e.start >= day ? h('time', {}, this.time(e.start)) : null, h('span', {}, e.title),
       roomy ? h('small', {}, icon(e.location ? 'pin' : 'clock'), h('span', {}, e.location ? Maps.query(e.location) : this.time(e.start) + ' – ' + this.time(e.end))) : null);
     longPress(el, (x, y) => this.menu(e, x, y));
     return el;
@@ -135,32 +137,34 @@ const CalendarView = {
   },
   // Verschiebt um ganze Tage: Uhrzeit bleibt.
   shift(d, day) { const s = d.e.start, n = Math.round((Date.UTC(day.getFullYear(), day.getMonth(), day.getDate()) - Date.UTC(d.day.getFullYear(), d.day.getMonth(), d.day.getDate())) / DAY); return new Date(s.getFullYear(), s.getMonth(), s.getDate() + n, s.getHours(), s.getMinutes(), s.getSeconds()); },
-  times(e, start) {
+  times(e, start, end) {
     const wall = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
     return e.day ? { DTSTART: Ical.line('DTSTART', wall(start), true), DTEND: Ical.line('DTEND', wall(start) + wall(e.end) - wall(e.start), true) }
-      : { DTSTART: Ical.line('DTSTART', +start, false, 'UTC'), DTEND: Ical.line('DTEND', +start + (e.end - e.start), false, 'UTC') };
+      : { DTSTART: Ical.line('DTSTART', +start, false, 'UTC'), DTEND: Ical.line('DTEND', +(end || +start + (e.end - e.start)), false, 'UTC') };
   },
-  async move(e, start) {
-    if (+start === +e.start || !this.movable(e)) return;
-    const set = this.times(e, start);
+  // end nur, wenn sich am Rand gezogen die Dauer aendert.
+  async move(e, start, end) {
+    if (+start === +e.start && (!end || +end === +e.end) || !this.movable(e)) return;
+    const set = this.times(e, start, end);
     this.grid.classList.add('busy');
-    try { await Dav.put(e.item.url, 'text/calendar', Ical.rewrite(e.item.data, { set }), e.item.etag); toast('Verschoben auf ' + start.toLocaleDateString('de', { weekday: 'short', day: 'numeric', month: 'long' }) + (e.day ? '' : ', ' + this.time(start))); } finally { await this.load(); }
+    try { await Dav.put(e.item.url, 'text/calendar', Ical.rewrite(e.item.data, { set }), e.item.etag); toast(end ? `Geändert auf ${this.time(start)} – ${this.time(end)}` : 'Verschoben auf ' + start.toLocaleDateString('de', { weekday: 'short', day: 'numeric', month: 'long' }) + (e.day ? '' : ', ' + this.time(start))); } finally { await this.load(); }
   },
   draw() {
-    const [from, , days] = this.range(), c = this.cursor, today = new Date().toDateString(), at = i => new Date(from.getFullYear(), from.getMonth(), from.getDate() + i);
-    this.title.replaceChildren(h('b', {}, c.toLocaleDateString('de', { month: 'long' })), ' ' + c.getFullYear());
+    this.drawLeaf(); const [from, , days] = this.range(), c = this.cursor, today = new Date().toDateString(), at = i => new Date(from.getFullYear(), from.getMonth(), from.getDate() + i);
+    this.title.replaceChildren(...(this.mode === 'year' ? [h('b', {}, String(c.getFullYear()))] : [h('b', { class: 'lang' }, c.toLocaleDateString('de', { month: 'long' })), h('b', { class: 'kurz' }, c.toLocaleDateString('de', { month: 'short' })), ' ' + c.getFullYear()]));
     for (const b of this.modes.children) b.setAttribute('aria-pressed', String(b.dataset.mode === this.mode));
     const old = this.grid.querySelector('.wbody'), top = old && this.grid.dataset.mode === this.mode ? old.scrollTop : (c.toDateString() === today ? Math.max(0, new Date().getHours() - 4) : 7) * HOUR;
     this.grid.dataset.mode = this.mode; this.grid.className = `grid ${this.mode === 'day' ? 'oneday' : this.mode === 'two' ? 'pair' : this.mode}` + (this.grid.classList.contains('busy') ? ' busy' : '');
     if (this.mode === 'week') this.grid.replaceChildren(...this.hours(Array.from({ length: 7 }, (_, i) => at(i)), today));
     else if (this.mode === 'two') this.grid.replaceChildren(...this.hours([0, 1].map(n => new Date(c.getFullYear(), c.getMonth(), c.getDate() + n)), today));
     else if (this.mode === 'day') this.drawDay(at, days, today);
+    else if (this.mode === 'year') this.drawYear(today);
     else {
       this.grid.style.gridTemplateRows = `34px repeat(${days / 7},minmax(0,1fr))`;
       this.grid.replaceChildren(...['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d, i) => h('div', { class: 'wd' + (new Date().getMonth() === c.getMonth() && new Date().getFullYear() === c.getFullYear() && (new Date().getDay() + 6) % 7 === i ? ' now' : '') }, d)), ...Array.from({ length: days }, (_, i) => {
         const d = at(i), list = this.on(d);
         return this.target(h('div', { class: 'day' + (d.getMonth() !== c.getMonth() ? ' out' : '') + (i % 7 > 4 ? ' end' : '') + (d.toDateString() === today ? ' today' : '') + (d.toDateString() === c.toDateString() ? ' sel' : ''), onclick: () => { this.cursor = d; if (d.getMonth() === c.getMonth()) { for (const x of this.grid.querySelectorAll('.sel')) x.classList.remove('sel'); this.grid.children[i + 7].classList.add('sel'); this.drawAgenda(); } else guard(() => this.look())(); }, ondblclick: () => this.edit(null, d), oncontextmenu: x => this.emptyMenu(x, d) },
-          h('button', { type: 'button', class: 'num', 'aria-label': d.toLocaleDateString('de', { dateStyle: 'full' }) + `, ${list.length} Termine` }, String(d.getDate())), list.slice(0, list.length > 4 ? 3 : 4).map(e => this.chip(e, d)), list.length > 4 ? h('button', { type: 'button', class: 'more', onclick: x => { x.stopPropagation(); this.cursor = d; this.mode = 'day'; guard(() => this.look())(); } }, `+${list.length - 3} weitere`) : null,
+          h('button', { type: 'button', class: 'num', 'aria-label': d.toLocaleDateString('de', { dateStyle: 'full' }) + `, ${list.length} Termine`, ondblclick: x => { x.stopPropagation(); guard(() => this.openDay(d, 'day'))(); } }, String(d.getDate())), i % 7 === 0 && Pref.get('kalender-kw', false) ? h('i', { class: 'kw' }, 'KW ' + this.weekNo(d)) : null, list.slice(0, list.length > 4 ? 3 : 4).map(e => this.chip(e, d)), list.length > 4 ? h('button', { type: 'button', class: 'more', onclick: x => { x.stopPropagation(); guard(() => this.openDay(d, 'day'))(); } }, `+${list.length - 3} weitere`) : null,
           h('span', { class: 'dots' }, list.slice(0, 4).map(e => h('i', { style: `background:${e.cal.color}` })))), (x, g) => this.shift(g, d));
       }));
     }
@@ -186,7 +190,7 @@ const CalendarView = {
   // Stundenraster fuer einen oder mehrere Tage
   hours(dates, today) {
     const cols = `grid-template-columns:72px repeat(${dates.length},minmax(0,1fr))`;
-    const head = h('div', { class: 'whead', style: cols }, dates.length > 1 ? [h('span', { class: 'week-no' }, 'KW ' + this.weekNo(dates[0])), dates.map(d => h('button', { type: 'button', class: 'dayname' + (d.toDateString() === today ? ' today' : ''), title: 'Tag anzeigen', onclick: guard(() => { this.cursor = d; this.mode = 'day'; return this.look(); }) }, dates.length === 2 ? h('span', {}, d.toLocaleDateString('de', { weekday: 'short' }).replace('.', '') + ' – ' + d.toLocaleDateString('de', { day: 'numeric', month: 'short' })) : [h('b', {}, String(d.getDate())), ' ' + d.toLocaleDateString('de', { weekday: 'short' }).replace('.', '')]))] : null,
+    const head = h('div', { class: 'whead', style: cols }, dates.length > 1 ? [h('span', { class: 'week-no' }, 'KW ' + this.weekNo(dates[0])), dates.map(d => h('button', { type: 'button', class: 'dayname' + (d.toDateString() === today ? ' today' : ''), title: 'Tag anzeigen', onclick: guard(() => this.openDay(d, 'day')) }, dates.length === 2 ? h('span', {}, d.toLocaleDateString('de', { weekday: 'short' }).replace('.', '') + ' – ' + d.toLocaleDateString('de', { day: 'numeric', month: 'short' })) : [h('b', {}, String(d.getDate())), ' ' + d.toLocaleDateString('de', { weekday: 'short' }).replace('.', '')]))] : null,
       h('span', { class: 'allday' }, 'Ganztägig'), dates.map(d => this.target(h('div', { class: 'whole', ondblclick: () => this.edit(null, d), oncontextmenu: x => this.emptyMenu(x, d) }, this.on(d).filter(e => e.day).map(e => this.chip(e, d))), (x, g) => this.shift(g, d))));
     const columns = dates.map(d => {
       const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
@@ -200,11 +204,33 @@ const CalendarView = {
       for (const p of placed) {
         const m = t => { const x = new Date(t); return t >= +next ? 1440 : x.getHours() * 60 + x.getMinutes(); }, long = (m(p.n) - m(p.s)) * HOUR / 60, b = this.chip(p.e, d, dates.length < 3 && long >= 40);
         b.style.cssText += `;top:${m(p.s) * HOUR / 60}px;height:${Math.max(18, long - 2)}px;left:${p.l * 100 / lanes.length}%;width:calc(${100 / lanes.length}% - 3px)`;
+        if (!touch() && this.movable(p.e)) this.edges(b, p.e, d, next);
         col.append(b);
       }
       return col;
     });
     return [head, h('div', { class: 'wbody', style: cols }, h('div', { class: 'hours' }, Array.from({ length: 24 }, (_, i) => h('span', {}, i ? String(i).padStart(2, '0') + ' Uhr' : ''))), columns)];
+  },
+  // Oben oder unten am Termin ziehen aendert Beginn oder Ende, in Viertelstunden.
+  edges(b, e, d, next) {
+    for (const top of [true, false]) {
+      if (top ? e.start < d : e.end > next) continue; // reicht in einen anderen Tag
+      let from = null, value = null;
+      const el = h('i', { class: 'edge ' + (top ? 'top' : 'bottom'), title: top ? 'Ziehen ändert den Beginn' : 'Ziehen ändert das Ende',
+        onpointerdown: x => { if (x.button) return; x.stopPropagation(); b.draggable = false; el.setPointerCapture(x.pointerId); from = x.clientY; value = null; },
+        onpointermove: x => {
+          if (from === null) return;
+          const wall = v => +v >= +next ? 1440 : +v <= +d ? 0 : v.getHours() * 60 + v.getMinutes(); // Wandzeit, auch am Tag der Zeitumstellung
+          const base = top ? e.start : e.end, mins = Math.round((wall(base) + (x.clientY - from) / HOUR * 60) / 15) * 15;
+          let t = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, Math.max(0, Math.min(1440, mins)));
+          if (Math.abs(x.clientY - from) < 4) t = base; else if (top) t = new Date(Math.min(t, +e.end - 900000)); else t = new Date(Math.max(t, +e.start + 900000));
+          value = t; const s = top ? t : e.start, n = top ? e.end : t, y = wall(s) * HOUR / 60, end = wall(n) * HOUR / 60;
+          b.style.top = y + 'px'; b.style.height = Math.max(18, end - y - 2) + 'px'; if (+t !== +base) { b.classList.add('pull'); b.dataset.time = this.time(s) + ' – ' + this.time(n); }
+        },
+        onpointerup: guard(async () => { if (from === null) return; const t = value; from = null; b.draggable = true; b.classList.remove('pull'); if (t && +t !== +(top ? e.start : e.end)) await this.move(e, top ? t : e.start, top ? e.end : t); }),
+        onpointercancel: () => { from = null; b.draggable = true; this.draw(); }, onclick: x => { if (b.dataset.time) { x.stopPropagation(); delete b.dataset.time; } } });
+      b.append(el);
+    }
   },
   now() {
     const body = this.grid && this.grid.querySelector('.wbody'); if (!body) return;

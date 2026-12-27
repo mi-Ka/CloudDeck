@@ -405,9 +405,10 @@ const Dav = {
         writable: !p || ['all', 'write', 'write-content', 'bind'].some(n => p.getElementsByTagNameNS('DAV:', n).length) };
     });
   },
+  // Ohne Zeitraum: alle Termine des Kalenders (fuer die Suche).
   async events(cal, from, to) {
     const z = d => d.toISOString().replace(/[-:]|\.\d+/g, '');
-    const rows = await this.multi('REPORT', cal.url, 1, `<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="${z(from)}" end="${z(to)}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`);
+    const rows = await this.multi('REPORT', cal.url, 1, `<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR">${from ? `<c:comp-filter name="VEVENT"><c:time-range start="${z(from)}" end="${z(to)}"/></c:comp-filter>` : '<c:comp-filter name="VEVENT"/>'}</c:comp-filter></c:filter></c:calendar-query>`);
     return rows.map(r => ({ url: r.url, etag: r.text('getetag'), data: r.text('calendar-data') })).filter(r => r.data);
   },
   // old: letzter Stand. Nur Neues und Geaendertes wird geladen; ohne Aenderung kommt old selbst zurueck.
