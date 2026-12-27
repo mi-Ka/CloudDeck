@@ -254,6 +254,7 @@ public class MainActivity extends Activity {
     }
 
     void showUnread(int n) {
+        Unread.show(this, n);
         runOnUiThread(() -> {
             count.setText(Unread.label(n));
             count.setVisibility(n == 0 ? View.GONE : View.VISIBLE);
@@ -453,7 +454,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         visible = false;
         timer.removeCallbacks(tick);
-        Push.poke(); // inzwischen Gelesenes abgleichen
+        Push.leave(this);
         CookieManager.getInstance().flush();
         super.onPause();
     }

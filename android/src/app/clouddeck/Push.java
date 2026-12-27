@@ -28,8 +28,8 @@ import java.util.Set;
  * kennt der Server das nicht, wird jede Minute gefragt. Es ist kein fremder Dienst beteiligt.
  */
 public class Push extends Service {
-    private static final String CHANNEL = "eingang", WAITING = "dienst", TAG = "mail";
-    private static final int MOST = 20, ID = 1;
+    private static final String CHANNEL = "eingang", TAG = "mail";
+    private static final int MOST = 20;
     /** So oft wird spaetestens nachgesehen; oefter weckt Android ein ruhendes Geraet ohnehin nicht. Mobilfunk trennt stille Verbindungen unbemerkt. */
     private static final long REST = 9 * 60000L;
     private static volatile Push running;
@@ -51,14 +51,14 @@ public class Push extends Service {
     /** Aus dem Hintergrund verbietet Android den Start manchmal (false); dann prueft der Wecker selbst, siehe Start. */
     static boolean start(Context c) {
         if (running != null || !wanted(c) || !Store.has(c)) return true;
-        if (App.unstable(c) && !MainActivity.visible) return false;
+        if (!MainActivity.visible && (App.unstable(c) || App.recent(c, "push-verweigert"))) return false;
         try {
             starting = true;
             c.startForegroundService(new Intent(c, Push.class));
             return true;
         } catch (IllegalStateException | SecurityException e) {
             starting = false;
-            android.util.Log.w("CloudDeck", e);
+            App.log(c, "Dienststart verboten: " + e);
             return false;
         }
     }
@@ -83,10 +83,16 @@ public class Push extends Service {
     public void onCreate() {
         super.onCreate();
         // Als Allererstes: Meldet sich der Dienst nicht binnen Sekunden an, laesst Android die App abstuerzen.
-        try { startForeground(ID, waiting()); shown = true; } catch (RuntimeException e) { android.util.Log.w("CloudDeck", e); }
+        try { startForeground(Unread.ID, Unread.build(this)); shown = true; } catch (RuntimeException e) {
+            // Dann ganz ohne Dienst: Der Wecker sieht selbst nach, siehe Start.
+            Store.prefs(this).edit().putLong("push-verweigert", System.currentTimeMillis()).apply();
+            App.log(this, "Dienst verweigert: " + e);
+        }
         starting = false;
         if (!shown || !wanted(this) || !Store.has(this)) { stopSelf(); return; }
         running = this;
+        Store.prefs(this).edit().remove("push-verweigert").apply();
+        App.log(this, "Dienst laeuft");
         tidy(this);
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
         watcher = new ConnectivityManager.NetworkCallback() {
@@ -105,7 +111,7 @@ public class Push extends Service {
     @Override
     public int onStartCommand(Intent i, int flags, int id) {
         if (watcher == null) return START_NOT_STICKY; // onDestroy stellt den Wecker
-        try { startForeground(ID, waiting()); } catch (RuntimeException e) { android.util.Log.w("CloudDeck", e); } // Android erwartet das nach jedem Start
+        try { startForeground(Unread.ID, Unread.build(this)); } catch (RuntimeException e) { android.util.Log.w("CloudDeck", e); } // Android erwartet das nach jedem Start
         return START_STICKY;
     }
 
@@ -113,6 +119,7 @@ public class Push extends Service {
     public void onDestroy() {
         stopped = true;
         if (running == this) running = null;
+        App.log(this, "Dienst beendet");
         if (watcher != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(watcher);
         // Beendet Android den Dienst, holt ihn der Wecker zurueck.
         if (wanted(this) && Store.has(this)) ring(this, 60000); else getSystemService(AlarmManager.class).cancel(alarm(this));
@@ -120,38 +127,25 @@ public class Push extends Service {
         wake();
         if (n != null) new Thread(n::kill).start();
         super.onDestroy();
+        Unread.again(this);
     }
 
-    /** Den Dauerhinweis verlangt Android fuer die offene Verbindung. Er nennt bewusst keine Zahl: Gemeldet werden nur neue Mails. */
-    private Notification waiting() {
-        channel(this);
-        Intent open = new Intent(this, MainActivity.class).putExtra("dienst", 0).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        return new Notification.Builder(this, WAITING).setSmallIcon(R.drawable.ic_mail).setColor(0xFF0062CC).setShowWhen(false)
-                .setContentTitle("Wartet auf neue E-Mails")
-                .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build();
-    }
-
-    private static NotificationChannel channel(Context c) {
-        NotificationManager nm = c.getSystemService(NotificationManager.class);
-        NotificationChannel ch = new NotificationChannel(WAITING, "Dauerhinweis (kann aus)", NotificationManager.IMPORTANCE_LOW);
-        ch.setShowBadge(false);
-        nm.createNotificationChannel(ch); // aendert nichts, was der Nutzer selbst eingestellt hat
-        return nm.getNotificationChannel(WAITING);
-    }
-
-    static boolean hintShown(Context c) { return channel(c).getImportance() != NotificationManager.IMPORTANCE_NONE; }
+    static boolean hintShown(Context c) { return Unread.channel(c).getImportance() != NotificationManager.IMPORTANCE_NONE; }
 
     /** Ausblenden darf den Hinweis nur der Nutzer selbst, in den Einstellungen von Android. */
     static void hintSettings(Context c) {
-        c.startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, c.getPackageName()).putExtra(Settings.EXTRA_CHANNEL_ID, WAITING));
+        c.startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, c.getPackageName()).putExtra(Settings.EXTRA_CHANNEL_ID, Unread.CHANNEL));
     }
 
-    /** Bis Version 1.7 stand hier dauerhaft die Zahl der ungelesenen Mails. */
+    /** Eigener Kanal des Dauerhinweises in 1.8 bis 1.10. */
     static void tidy(Context c) {
-        try { c.getSystemService(NotificationManager.class).deleteNotificationChannel("mails"); } catch (SecurityException e) { android.util.Log.w("CloudDeck", e); }
+        try { c.getSystemService(NotificationManager.class).deleteNotificationChannel("dienst"); } catch (SecurityException e) { android.util.Log.w("CloudDeck", e); }
     }
 
     private void wake() { synchronized (bell) { poked = true; bell.notifyAll(); } }
+
+    /** Die App geht zu: Gelesenes abgleichen; laeuft kein Dienst, uebernimmt der Wecker. */
+    static void leave(Context c) { if (running != null) poke(); else if (wanted(c) && Store.has(c)) ring(c, 60000); }
 
     /** Sofort nachsehen, z. B. nach dem Wecker oder wenn die App geschlossen wurde. */
     static void poke() {
@@ -242,9 +236,10 @@ public class Push extends Service {
             if (running != null) { poke(); return; }
             if (start(c)) return;
             // Der Dienst darf gerade nicht laufen: einmal selbst nachsehen und den naechsten Wecker stellen.
+            App.log(c, "Wecker prueft ohne Dienst");
             ring(c, REST);
             Net.Account a = Store.load(c);
-            if (a == null) return;
+            if (a == null) { App.log(c, "Zugangsdaten gesperrt"); return; }
             PendingResult done = goAsync();
             new Thread(() -> {
                 Net net = new Net(a);
@@ -258,7 +253,7 @@ public class Push extends Service {
 
     // ----- Zustand fuer die Einstellungen -----
     private static void trouble(Context c, Throwable e) {
-        android.util.Log.w("CloudDeck", e);
+        App.log(c, "Fehler: " + e);
         Store.prefs(c).edit().putString("push-fehler", e instanceof Net.LoginException ? "Apple hat die Anmeldung abgelehnt" : e instanceof IOException ? "keine Verbindung" : String.valueOf(e)).apply();
     }
 
@@ -288,12 +283,23 @@ public class Push extends Service {
         p.edit().putLong("push-folge", net.validity).putLong("push-letzte", news.last)
                 .putLong("push-geprueft", System.currentTimeMillis()).remove("push-fehler").apply();
         NotificationManager nm = c.getSystemService(NotificationManager.class);
-        for (Preview m : mails) notify(c, nm, m);
+        Unread.show(c, news.open.size());
+        for (Preview m : mails) notify(c, nm, m, TAG);
+        App.log(c, "Geprueft: " + news.open.size() + " ungelesen, " + news.fresh.size() + " neu, " + mails.size() + " gemeldet" + (MainActivity.visible ? " (App offen)" : "") + ", bis " + news.last);
         // Anderswo gelesene oder geloeschte Mails: Meldung zuruecknehmen.
         for (StatusBarNotification s : nm.getActiveNotifications()) if (TAG.equals(s.getTag()) && !ids.contains(s.getId())) nm.cancel(TAG, s.getId());
     }
 
-    private static void notify(Context c, NotificationManager nm, Preview m) {
+    /** Zeigt auf demselben Weg wie bei einer neuen Mail eine Meldung an. */
+    static void test(Context c) {
+        Preview m = new Preview();
+        m.from = "CloudDeck";
+        m.subject = "Testmeldung";
+        m.text = "So sieht eine neue E-Mail aus.";
+        notify(c, c.getSystemService(NotificationManager.class), m, "test");
+    }
+
+    private static void notify(Context c, NotificationManager nm, Preview m, String tag) {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Eingehende E-Mails mit Vorschau", NotificationManager.IMPORTANCE_HIGH));
         String subject = m.subject.isEmpty() ? "Kein Betreff" : m.subject, from = m.from.isEmpty() ? "Unbekannt" : m.from;
         Intent open = new Intent(c, MainActivity.class).putExtra("dienst", 0).putExtra("uid", m.uid).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -301,10 +307,10 @@ public class Push extends Service {
                 .setCategory(Notification.CATEGORY_EMAIL)
                 .setContentIntent(PendingIntent.getActivity(c, (int) m.uid, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         Notification hidden = b.setContentTitle("Neue E-Mail").setContentText("iCloud Mail").build();
-        if (m.from.isEmpty() && m.subject.isEmpty()) { nm.notify(TAG, (int) m.uid, hidden); return; }
+        if (m.from.isEmpty() && m.subject.isEmpty()) { nm.notify(tag, (int) m.uid, hidden); return; }
         b.setContentTitle(from).setContentText(subject).setPublicVersion(hidden)
                 .setVisibility(Store.prefs(c).getBoolean("push-sperre", true) ? Notification.VISIBILITY_PRIVATE : Notification.VISIBILITY_SECRET)
                 .setStyle(new Notification.BigTextStyle().bigText(m.text.isEmpty() ? subject : subject + "\n" + m.text));
-        nm.notify(TAG, (int) m.uid, b.build());
+        nm.notify(tag, (int) m.uid, b.build());
     }
 }

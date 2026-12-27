@@ -35,12 +35,26 @@ public class App extends Application {
                 .putString("absturz", thread + ": " + trace.substring(0, Math.min(6000, trace.length()))).commit(); // sofort: gleich endet die App
     }
 
-    static boolean unstable(Context c) {
-        long ago = System.currentTimeMillis() - Store.prefs(c).getLong("absturz-zeit", 0);
+    static boolean unstable(Context c) { return recent(c, "absturz-zeit"); }
+
+    /** Kleines Protokoll fuer die Fehlersuche: nur Ablauf und Anzahl, nie Inhalte. */
+    static synchronized void log(Context c, String text) {
+        android.util.Log.i("CloudDeck", text);
+        String line = new SimpleDateFormat("dd.MM. HH:mm:ss ", Locale.GERMANY).format(new Date()) + text.substring(0, Math.min(300, text.length()));
+        String[] old = Store.prefs(c).getString("protokoll", "").split("\n");
+        StringBuilder s = new StringBuilder(line);
+        for (int i = 0; i < Math.min(39, old.length); i++) if (!old[i].isEmpty()) s.append('\n').append(old[i]);
+        Store.prefs(c).edit().putString("protokoll", s.toString()).apply();
+    }
+
+    static boolean recent(Context c, String key) {
+        long ago = System.currentTimeMillis() - Store.prefs(c).getLong(key, 0);
         return ago >= 0 && ago < PAUSE;
     }
 
-    /** Leer, wenn es nichts zu berichten gibt. */
+    static boolean crashed(Context c) { return Store.prefs(c).contains("absturz"); }
+
+    /** Zustand, Ablauf (neuestes zuerst) und Abstuerze. */
     static String report(Context c) {
         SharedPreferences p = Store.prefs(c);
         SimpleDateFormat day = new SimpleDateFormat("dd.MM. HH:mm:ss", Locale.GERMANY);
@@ -53,10 +67,12 @@ public class App extends Application {
         }
         String crash = p.getString("absturz", "");
         if (!crash.isEmpty()) s.append('\n').append(day.format(new Date(p.getLong("absturz-zeit", 0)))).append(' ').append(crash);
-        if (s.length() == 0) return "";
         String version = "?";
         try { version = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; } catch (android.content.pm.PackageManager.NameNotFoundException e) { /* gibt es immer */ }
-        String all = "CloudDeck " + version + ", Android " + Build.VERSION.RELEASE + ", " + Build.MANUFACTURER + " " + Build.MODEL + "\n" + s;
+        String all = "CloudDeck " + version + ", Android " + Build.VERSION.RELEASE + ", " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
+                + "Meldungen " + (Push.allowed(c) ? "erlaubt" : "BLOCKIERT") + ", Zahl " + (Push.hintShown(c) ? "erlaubt" : "BLOCKIERT") + ", Dienst " + (Push.active() ? "laeuft" : "AUS")
+                + ", Akku " + (c.getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName()) ? "frei" : "BEGRENZT") + "\n\n"
+                + p.getString("protokoll", "") + "\n\n" + s;
         return all.replaceAll("[\\w.+-]+@[\\w.-]+", "(Adresse)");
     }
 
