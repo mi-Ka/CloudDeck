@@ -21,9 +21,10 @@ const MailView = {
   flagged: { role: 'flagged', raw: Imap.ALL, virtual: true, name: 'Markiert', unread: 0, count: 0 },
 
   async show(app) {
-    this.ready = false; this.swipe = null;
+    this.ready = false; this.swipe = null; this.notice = '';
     this.side = h('nav', { class: 'side', 'aria-label': 'Postfächer' }); this.sideRows = h('div', { class: 'rows' });
     this.listBox = h('div', { class: 'rows', role: 'listbox', 'aria-multiselectable': 'true', 'aria-label': 'Nachrichten', onkeydown: e => this.keys(e), onscroll: () => { const b = this.listBox; if (b.scrollTop + b.clientHeight > b.scrollHeight - 400) this.more(); } });
+    this.pull = new Pull(this.listBox, () => this.refresh(), () => !this.swipe && !this.drag && !!this.folder && !document.querySelector('.menu'));
     this.title = h('h1', {}); this.info = h('div', { class: 'info' });
     this.search = h('input', { type: 'search', placeholder: 'Suchen', 'aria-label': 'Mails durchsuchen', onchange: guard(() => { this.query = this.search.value.trim(); return this.load(); }) });
     this.filterButton = iconButton('filter', 'Filter', guard(() => { this.filter = this.filter ? '' : this.filterKeys(); return this.load(); }));
@@ -58,7 +59,7 @@ const MailView = {
   async resume() {
     const run = this.run = {}, known = !!this.folder;
     clearInterval(this.timer);
-    this.timer = setInterval(() => { if (this.folder && !document.hidden && !this.query && !this.filter && !this.folder.virtual && !this.drag && !this.swipe && !document.querySelector('.menu') && this.listBox.scrollTop < 50) this.load(true).catch(e => console.warn(e.message)); }, 60000);
+    this.timer = setInterval(() => { if (this.folder && !document.hidden && !this.query && !this.filter && !this.folder.virtual && !this.drag && !this.swipe && !this.pull.held && !this.pull.busy && !document.querySelector('.menu') && this.listBox.scrollTop < 50) this.load(true).catch(e => console.warn(e.message)); }, 60000);
     if (known) {
       this.ready = true; const opened = await this.openWanted().catch(fail); if (run !== this.run) return;
       if (opened || !this.rows.length || this.listBox.scrollTop < 50 || this.sorting) await this.load(true); else this.badge().catch(e => console.warn(e.message));
@@ -238,7 +239,7 @@ const MailView = {
     const token = ++this.token, folder = this.folder, cat = this.cat;
     this.sorting = false;
     this.filterButton.classList.toggle('active', !!this.filter); this.filterButton.setAttribute('aria-pressed', String(!!this.filter));
-    if (!quiet) { this.anchor = null; this.picking = false; this.clearDetail(); this.info.textContent = ''; this.listBox.replaceChildren(spinner()); }
+    if (!quiet) { this.notice = ''; this.anchor = null; this.picking = false; this.clearDetail(); this.info.textContent = ''; this.listBox.replaceChildren(spinner()); }
     this.drawTitle(); this.drawCats();
     const size = Math.max(40, quiet ? Math.min(this.rows.length, 200) : 0);
     const all = await Imap.search(folder.raw, this.query, this.filter); let uids = all, rest = [];
@@ -249,7 +250,7 @@ const MailView = {
     }
     const rows = await Imap.list(folder.raw, uids.slice(0, size));
     // Nichts unter dem Finger austauschen: warten, bis Wischen, Ziehen oder Menue beendet sind.
-    while (quiet && token === this.token && (this.swipe || this.drag || this.listBox.querySelector('.press') || document.querySelector('.menu'))) await new Promise(r => setTimeout(r, 200));
+    while (quiet && token === this.token && (this.swipe || this.drag || this.pull.held || this.listBox.querySelector('.press') || document.querySelector('.menu'))) await new Promise(r => setTimeout(r, 200));
     if (token !== this.token) return;
     const same = quiet && this.listBox.querySelector('.mail') && JSON.stringify(rows) === JSON.stringify(this.rows);
     this.uids = uids; this.rows = rows; this.loading = false; this.next = Math.min(size, uids.length); this.sorting = rest.length > 0;
@@ -259,6 +260,19 @@ const MailView = {
     if (folder.virtual) { if (!this.query && !this.filter) { folder.count = uids.length; this.drawSide(); } }
     else if (folder.role !== 'inbox') { const n = (await Imap.search(folder.raw, '', 'UNSEEN')).length; if (token !== this.token) return; folder.unread = n; this.drawInfo(); }
     this.badge().catch(e => console.warn(e.message));
+  },
+  // Liste heruntergezogen: beim Server nachfragen, waehrend die alte Liste stehen bleibt.
+  async refresh() {
+    const folder = this.folder, side = this.side, say = text => { this.notice = text; this.drawInfo(); };
+    say('Suche nach neuen E-Mails …');
+    try {
+      if (!folder.virtual) await Imap.run(folder.raw, 'NOOP'); // erst danach kennt eine laenger offene Verbindung neue Mails
+      if (folder !== this.folder || side !== this.side) return;
+      await this.load(true);
+    } catch (e) { if (folder === this.folder && side === this.side) say(''); throw e; }
+    if (folder !== this.folder || side !== this.side) return;
+    say('Gerade aktualisiert'); clearTimeout(this.noticeTimer); this.noticeTimer = setTimeout(() => { if (this.notice === 'Gerade aktualisiert') say(''); }, 2500);
+    this.countAll().then(() => { this.counted = Date.now(); this.keep(); }).catch(e => console.warn(e.message));
   },
   // Aeltere Mails im Hintergrund einsortieren, waehrend die Liste schon benutzbar ist.
   async sortRest(rest, cat, token) {
@@ -272,6 +286,7 @@ const MailView = {
   drawInfo() {
     const n = this.uids.length, unread = this.cat ? this.catUnread[this.cat] : this.folder.virtual ? 0 : this.folder.role === 'inbox' ? this.unread : this.folder.unread;
     if (this.filter) return this.info.replaceChildren('Gefiltert nach: ', h('button', { type: 'button', class: 'link', onclick: () => this.askFilter() }, this.filterNames()));
+    if (this.notice && !this.query) return void (this.info.textContent = this.notice);
     this.info.textContent = this.query ? num(n) + ' Treffer' : `${num(n)} ${n === 1 ? 'Nachricht' : 'Nachrichten'}` + (unread ? `, ${num(unread)} ungelesen` : '') + (this.sorting ? ' – sortiere …' : '');
   },
   async more() {
