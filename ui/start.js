@@ -13,11 +13,14 @@ const start = guard(async () => {
 });
 // Zurueck-Taste auf Android: true = hier behandelt.
 window.__back = () => {
+  if (closeMenu()) return true;
+  if (closeDrawer()) return true;
   const d = [...document.querySelectorAll('dialog')].pop();
   if (d) { d.dispatchEvent(new Event('cancel', { cancelable: true })); return true; }
   if (Setup.open || !active) return false;
+  if (active.back && active.back()) return true;
   const n = +document.body.dataset.pane;
-  if (n > (active.root || 0)) { pane(n - 1); return true; }
+  if (innerWidth <= 640 && n > (active.root || 0)) { pane(n - 1); return true; }
   return false;
 };
 addEventListener('hashchange', start);

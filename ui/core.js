@@ -231,7 +231,7 @@ const Imap = {
     return (await this.run('', 'LIST "" "*"')).filter(l => /^\* LIST /i.test(l)).map(l => {
       const t = this.tokens(l.slice(7)), flags = t[0].map(f => f.toLowerCase());
       const role = known[t[2].toLowerCase()] || ['sent', 'drafts', 'archive', 'junk', 'trash'].find(r => flags.includes('\\' + r));
-      return { raw: t[2], role, noselect: flags.includes('\\noselect'), name: this.utf7(t[2]).split(t[1] === 'NIL' ? '\0' : t[1]).join(' › ') };
+      return { raw: t[2], sep: t[1] === 'NIL' ? '' : t[1], role, noselect: flags.includes('\\noselect'), name: this.utf7(t[2]).split(t[1] === 'NIL' ? '\0' : t[1]).join(' › ') };
     }).filter(f => !f.noselect);
   },
   utf7: s => s.replace(/&([^-]*)-/g, (_, b) => {
@@ -240,8 +240,12 @@ const Imap = {
     for (let i = 0; i + 1 < bin.length; i += 2) r += String.fromCharCode(bin.charCodeAt(i) << 8 | bin.charCodeAt(i + 1));
     return r;
   }),
-  async search(folder, text) {
-    const lines = text ? await this.run(folder, 'UID SEARCH CHARSET UTF-8 UNDELETED TEXT', utf8Bin(text)) : await this.run(folder, 'UID SEARCH UNDELETED');
+  utf7enc: s => s.replace(/[^\x20-\x7e]+|&/g, m => m === '&' ? '&-' : '&' + btoa([...Array(m.length).keys()].map(i => String.fromCharCode(m.charCodeAt(i) >> 8, m.charCodeAt(i) & 255)).join('')).replace(/=+$/, '').replace(/\//g, ',') + '-'),
+  quote: s => '"' + s.replace(/["\\]/g, '\\$&') + '"',
+  // filter: '', 'UNSEEN' oder 'FLAGGED'
+  async search(folder, text, filter = '') {
+    const cmd = 'UNDELETED' + (filter && ' ' + filter);
+    const lines = text ? await this.run(folder, `UID SEARCH CHARSET UTF-8 ${cmd} TEXT`, utf8Bin(text)) : await this.run(folder, 'UID SEARCH ' + cmd);
     return lines.filter(l => /^\* SEARCH/i.test(l)).flatMap(l => l.slice(8).trim().split(/\s+/)).filter(Boolean).map(Number).sort((a, b) => b - a);
   },
   async fetch(folder, uids, what) {
@@ -270,9 +274,18 @@ const Imap = {
     if (!o) throw new Error('Die Nachricht ist nicht mehr vorhanden.');
     return Mime.parse(o['BODY[]'] || '');
   },
-  flag: (folder, uids, flag, on) => Imap.run(folder, `UID STORE ${uids.join(',')} ${on ? '+' : '-'}FLAGS.SILENT (${flag})`),
-  async move(folder, uids, target) {
-    const quoted = '"' + target.replace(/["\\]/g, '\\$&') + '"';
+  async unseen(folder) {
+    const m = (await this.run('', `STATUS ${this.quote(folder)} (UNSEEN)`)).join(' ').match(/UNSEEN (\d+)/i);
+    return m ? +m[1] : 0;
+  },
+  create: name => Imap.run('', 'CREATE ' + Imap.quote(name)),
+  rename: (from, to) => Imap.run('', `RENAME ${Imap.quote(from)} ${Imap.quote(to)}`),
+  // Lange Listen aufteilen: Server begrenzen die Laenge einer Befehlszeile.
+  async parts(uids, fn) { for (let i = 0; i < uids.length; i += 200) await fn(uids.slice(i, i + 200)); },
+  flag: (folder, uids, flag, on) => Imap.parts(uids, u => Imap.run(folder, `UID STORE ${u.join(',')} ${on ? '+' : '-'}FLAGS.SILENT (${flag})`)),
+  move: (folder, uids, target) => Imap.parts(uids, u => Imap.movePart(folder, u, target)),
+  async movePart(folder, uids, target) {
+    const quoted = this.quote(target);
     try { await this.run(folder, `UID MOVE ${uids.join(',')} ${quoted}`); } catch (e) {
       if (!e.message.startsWith('Mailserver:')) throw e;
       await this.run(folder, `UID COPY ${uids.join(',')} ${quoted}`);
@@ -282,7 +295,7 @@ const Imap = {
   async erase(folder, uids) {
     await this.flag(folder, uids, '\\Deleted', true);
     // Nur genau diese Nachrichten entfernen; ohne UIDPLUS bleiben sie markiert und werden ausgeblendet.
-    try { await this.run(folder, `UID EXPUNGE ${uids.join(',')}`); } catch (e) { console.warn(e.message); }
+    try { await this.parts(uids, u => this.run(folder, `UID EXPUNGE ${u.join(',')}`)); } catch (e) { console.warn(e.message); }
   },
   append: (folder, flags, bin) => Imap.run('', `APPEND "${folder.replace(/["\\]/g, '\\$&')}" (${flags})`, bin)
 };
@@ -562,7 +575,7 @@ const Ical = {
 // ---------- vCard ----------
 const Vcard = {
   read(item) {
-    const c = { item, phones: [], mails: [], addresses: [], urls: [], name: '', org: '', note: '', bday: '', first: '', last: '', photo: '' };
+    const c = { item, phones: [], mails: [], addresses: [], urls: [], name: '', org: '', note: '', bday: '', first: '', last: '', photo: '', uid: '', members: [] };
     const all = Lines.unfold(item.data).map(raw => ({ raw, ...Lines.parse(raw) }));
     const label = l => { const x = all.find(y => l.group && y.group === l.group && y.name === 'X-ABLABEL'); return x ? Lines.unesc(x.value).replace(/^_\$!<(.*)>!\$_$/, '$1') : (l.params.TYPE || '').split(',').find(t => !/^(pref|voice|internet)$/i.test(t)) || ''; };
     for (const l of all) {
@@ -572,22 +585,44 @@ const Vcard = {
       else if (l.name === 'ORG') c.org = Lines.split(l.value).filter(Boolean).join(', ');
       else if (l.name === 'TEL') c.phones.push({ raw: l.raw, value: v, label: label(l) });
       else if (l.name === 'EMAIL') c.mails.push({ raw: l.raw, value: v, label: label(l) });
-      else if (l.name === 'ADR') c.addresses.push({ value: (a => [a[2], [a[5], a[3]].filter(Boolean).join(' '), a[6]].filter(Boolean).join('\n'))(Lines.split(l.value)), label: label(l) });
-      else if (l.name === 'URL') c.urls.push({ value: v, label: label(l) });
+      else if (l.name === 'ADR') c.addresses.push({ raw: l.raw, parts: Lines.split(l.value), value: (a => [a[2], [a[5], a[3]].filter(Boolean).join(' '), a[6]].filter(Boolean).join('\n'))(Lines.split(l.value)), label: label(l) });
+      else if (l.name === 'URL') c.urls.push({ raw: l.raw, value: v, label: label(l) });
       else if (l.name === 'NOTE') c.note = v;
       else if (l.name === 'BDAY') c.bday = v.replace(/^(\d{4})-?(\d\d)-?(\d\d).*/, '$1-$2-$3');
       else if (l.name === 'PHOTO' && /^(b|base64)$/i.test(l.params.ENCODING || '')) c.photo = 'data:image/jpeg;base64,' + l.value.replace(/[^A-Za-z0-9+/=]/g, '');
+      else if (l.name === 'UID') c.uid = v;
+      else if (l.name === 'X-ADDRESSBOOKSERVER-MEMBER') c.members.push(v.replace(/^urn:uuid:/i, ''));
       else if (l.name === 'X-ADDRESSBOOKSERVER-KIND' && /group/i.test(v)) c.group = true;
     }
     c.name = c.name || [c.first, c.last].filter(Boolean).join(' ') || c.org || (c.mails[0] || {}).value || 'Ohne Name';
+    c.byFirst = c.name.trim().toLocaleLowerCase('de');
     c.sort = (c.last || c.name).trim().toLocaleLowerCase('de');
     return c;
   },
-  // f: {first,last,org,note,bday,phones:[{raw?,value}],mails:[...]}
+  // Neue Zeile fuer Telefon, E-Mail, Webseite oder Adresse mit Bezeichnung (cell, home, work ...).
+  line(name, x) {
+    const t = (x.label || '').toUpperCase(), type = !/^[A-Z]+$/.test(t) ? '' : t === 'IPHONE' ? ';type=IPHONE;type=CELL' : ';type=' + t;
+    const value = name === 'ADR' ? [0, 1, 2, 3, 4, 5, 6].map(i => Lines.esc(x.parts[i] || '')).join(';') : Lines.esc(x.value);
+    return name + (name === 'EMAIL' ? ';type=INTERNET' : '') + type + (name === 'TEL' ? ';type=VOICE' : '') + ':' + value;
+  },
+  group: name => { const uid = crypto.randomUUID().toUpperCase(); return { uid, text: Lines.fold(['BEGIN:VCARD', 'VERSION:3.0', 'PRODID:-//CloudDeck//DE', 'N:' + Lines.esc(name) + ';;;;', 'FN:' + Lines.esc(name), 'X-ADDRESSBOOKSERVER-KIND:group', 'UID:' + uid, 'END:VCARD']) }; },
+  members(data, add, remove = []) {
+    const drop = new Set(remove.map(u => u.toLowerCase())), have = new Set(), out = [];
+    for (const raw of Lines.unfold(data)) {
+      const p = Lines.parse(raw);
+      if (p.name === 'END' || p.name === 'REV') continue;
+      if (p.name === 'X-ADDRESSBOOKSERVER-MEMBER') { const u = p.value.replace(/^urn:uuid:/i, '').toLowerCase(); if (drop.has(u)) continue; have.add(u); }
+      out.push(raw);
+    }
+    for (const u of add) if (!have.has(u.toLowerCase())) out.push('X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:' + u);
+    return Lines.fold([...out, 'REV:' + new Date().toISOString().slice(0, 19) + 'Z', 'END:VCARD']);
+  },
+  // f: {first,last,org,note,bday,phones:[{raw?,value,label}],mails,urls?,addresses?:[{raw?,parts,label}]}; raw bleibt nur bei unveraenderter Bezeichnung
   write(f, old) {
     const base = old ? Lines.unfold(old) : ['BEGIN:VCARD', 'VERSION:3.0', 'PRODID:-//CloudDeck//DE', 'UID:' + crypto.randomUUID().toUpperCase(), 'END:VCARD'];
     const was = old ? this.read({ data: old }) : {}, e = Lines.esc, out = [], gone = new Set();
-    const keep = new Map([...f.phones, ...f.mails].filter(x => x.raw).map(x => [x.raw, x.value]));
+    const kinds = { TEL: f.phones, EMAIL: f.mails, URL: f.urls, ADR: f.addresses }, val = (n, x) => n === 'ADR' ? x.parts.some(Boolean) : x.value;
+    const keep = new Map(Object.entries(kinds).flatMap(([n, l]) => (l || []).filter(x => x.raw && val(n, x)).map(x => [x.raw, x])));
     const full = [f.first, f.last].filter(Boolean).join(' ') || f.org || (f.mails.find(m => m.value) || {}).value || 'Ohne Name';
     let hasN = false;
     for (const raw of base) {
@@ -595,7 +630,7 @@ const Vcard = {
       if (p.name === 'END') continue;
       if (p.name === 'FN') continue;
       if (p.name === 'N') { const n = p.value.match(/(?:\\.|[^;\\])*(?:;|$)/g).map(x => x.replace(/;$/, '')); out.push('N:' + [e(f.last), e(f.first), n[2] || '', n[3] || '', n[4] || ''].join(';')); hasN = true; continue; }
-      if (p.name === 'TEL' || p.name === 'EMAIL') { const v = keep.get(raw); if (!v) { if (p.group) gone.add(p.group); continue; } out.push(raw.slice(0, raw.length - p.value.length) + e(v)); continue; }
+      if (kinds[p.name]) { const x = keep.get(raw); if (!x) { if (p.group) gone.add(p.group); continue; } out.push(raw.slice(0, raw.length - p.value.length) + (p.name === 'ADR' ? x.parts.map(e).join(';') : e(x.value))); continue; }
       if (p.name === 'ORG' && f.org !== was.org) continue;
       if (p.name === 'NOTE' && f.note !== was.note) continue;
       if (p.name === 'BDAY' && f.bday !== was.bday) continue;
@@ -607,8 +642,7 @@ const Vcard = {
     if (f.org && f.org !== was.org) out.push('ORG:' + e(f.org) + ';');
     if (f.note && f.note !== was.note) out.push('NOTE:' + e(f.note));
     if (f.bday && f.bday !== was.bday) out.push('BDAY;VALUE=date:' + f.bday);
-    for (const x of f.phones) if (!x.raw && x.value) out.push('TEL;type=CELL;type=VOICE:' + e(x.value));
-    for (const x of f.mails) if (!x.raw && x.value) out.push('EMAIL;type=INTERNET;type=HOME:' + e(x.value));
+    for (const [n, l] of Object.entries(kinds)) for (const x of l || []) if (!x.raw && val(n, x)) out.push(this.line(n, x));
     return Lines.fold([...out.filter(l => { const g = Lines.parse(l).group; return !g || !gone.has(g); }), 'REV:' + new Date().toISOString().slice(0, 19) + 'Z', 'END:VCARD']);
   }
 };

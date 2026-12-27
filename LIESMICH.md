@@ -31,11 +31,21 @@ Sofort prüfen: „Mehr“ > „Nach Updates suchen“.
 Neue Version veröffentlichen: in `android/AndroidManifest.xml` `versionCode` und `versionName` erhöhen, bauen und die APK
 als `CloudDeck-<versionCode>.apk` an ein neues GitHub-Release hängen.
 
+## Bedienung
+
+- **Mehrere auswählen:** Windows mit `Strg` oder `Umschalt` und Klick, `Strg+A` für alle geladenen. Handy und Tablet über „Auswählen“.
+- **Menü:** Rechtsklick, auf Handy und Tablet lange drücken.
+- **Verschieben:** Mails mit der Maus auf einen Ordner ziehen oder „Bewegen“ wählen. Einzelne Termine lassen sich auf einen anderen Tag oder eine andere Uhrzeit ziehen.
+- **Tasten in der Mail-Liste:** Pfeile blättern, `Entf` bewegt in den Papierkorb, `Esc` hebt die Auswahl auf.
+- **Neuer Termin:** Doppelklick in den Kalender, auf Handy und Tablet `+`.
+- **Ordner und Kontaktlisten:** `+` neben der Überschrift; Umbenennen von Ordnern per Rechtsklick.
+
 ## Grenzen
 
 - E-Mails werden als reiner Text verfasst; Entwürfe werden nicht gespeichert.
 - Bei Serienterminen lassen sich Zeiten, bei Terminen mit Teilnehmern alle Angaben nur auf iCloud.com ändern
-  (Symbol mit dem Pfeil oben links).
+  (Zahnrad > „Auf iCloud.com öffnen“).
+- Nur auf iCloud.com: Mail-Kategorien (Primär, Transaktionen …), VIP, Erinnerung, Mail-Regeln, Einladungen im Kalender, Kontaktfotos ändern.
 - Auf iCloud.com bestimmt weiterhin Apple, wann eine neue Anmeldung nötig ist.
 
 ## Sicherheit

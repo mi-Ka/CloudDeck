@@ -1,35 +1,52 @@
 'use strict';
 const DAY = 86400000;
+const HOUR = 56, BDAY = { url: 'geburtstage', name: 'Geburtstage', color: '#8e8e93', writable: false, gift: true };
 const CalendarView = {
-  root: 1, cals: [], hidden: new Set(JSON.parse(localStorage.getItem('kalender-aus') || '[]')), mode: localStorage.getItem('kalender-ansicht') || 'month', cursor: new Date(), events: [], token: 0,
+  root: 1, cals: [], hidden: new Set(JSON.parse(localStorage.getItem('kalender-aus') || '[]')), mode: localStorage.getItem('kalender-ansicht') || 'month', cursor: new Date(), events: [], births: null, token: 0, drag: null, picked: null, timer: null,
   async show(app) {
     this.side = h('nav', { class: 'side', 'aria-label': 'Kalender' });
     this.title = h('h1', {}); this.grid = h('div', { class: 'grid' }); this.agenda = h('div', { class: 'agenda' });
-    this.modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'Ansicht' }, [['week', 'Woche'], ['month', 'Monat']].map(([m, t]) => h('button', { type: 'button', 'data-mode': m, onclick: guard(() => { this.mode = m; localStorage.setItem('kalender-ansicht', m); return this.load(); }) }, t)));
-    app.replaceChildren(this.side, h('section', { class: 'cal' }, h('header', {}, iconButton('back', 'Kalenderliste', () => pane(0), { class: 'ib phone' }), this.title, this.modes,
+    this.modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'Ansicht' }, [['day', 'Tag'], ['week', 'Woche'], ['month', 'Monat']].map(([m, t]) => h('button', { type: 'button', 'data-mode': m, onclick: guard(() => { this.mode = m; localStorage.setItem('kalender-ansicht', m); return this.load(); }) }, t)));
+    app.replaceChildren(this.side, h('section', { class: 'cal' }, h('header', {}, iconButton('back', 'Kalenderliste', () => pane(0), { class: 'ib phone' }), sideToggle('back'), this.title,
       iconButton('back', 'Zurück blättern', guard(() => this.step(-1))), h('button', { type: 'button', class: 'pill', onclick: guard(() => { this.cursor = new Date(); return this.load(); }) }, 'Heute'), iconButton('next', 'Weiter blättern', guard(() => this.step(1))),
-      iconButton('refresh', 'Aktualisieren', guard(() => this.load())), iconButton('plus', 'Neuer Termin', () => this.edit(null, this.cursor))), this.grid, this.agenda));
+      iconButton('plus', 'Neuer Termin', () => this.edit(null, this.cursor))), this.modes, this.grid, this.agenda));
     pane(1);
     this.grid.replaceChildren(spinner());
     this.cals = await Dav.calendars();
     this.drawSide();
+    clearInterval(this.timer); this.timer = setInterval(() => this.now(), 60000);
     await this.load();
+    this.loadBirths().catch(e => console.warn(e.message));
+  },
+  hide() { clearInterval(this.timer); this.token++; closeMenu(); },
+  // Den Geburtstagskalender liefert iCloud nicht ueber CalDAV: aus den Kontakten bilden.
+  async loadBirths() {
+    if (!this.births) this.births = (await Dav.contacts()).cards.map(c => Vcard.read(c)).filter(c => !c.group && /^\d{4}-\d\d-\d\d$/.test(c.bday)).map(c => ({ name: c.name, m: +c.bday.slice(5, 7) - 1, d: +c.bday.slice(8), y: +c.bday.slice(0, 4) }));
+    if (!this.births.length || !this.grid.isConnected) return;
+    this.drawSide(); this.draw();
+  },
+  birthsOn(day) {
+    if (!this.births || this.hidden.has(BDAY.url)) return [];
+    return this.births.filter(b => b.m === day.getMonth() && b.d === day.getDate()).map(b => ({ title: 'Geburtstag von ' + b.name, location: '', notes: b.y > 1604 && day.getFullYear() > b.y ? `Wird ${day.getFullYear() - b.y}` : '', day: true, start: day, end: new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1), cal: BDAY, people: 0 }));
   },
   drawSide() {
-    this.side.replaceChildren(h('header', {}, h('h1', {}, 'Kalender'), webButton(), accountButton()), h('div', { class: 'rows' }, this.cals.map(c => h('label', { class: 'nav' }, h('input', { type: 'checkbox', checked: !this.hidden.has(c.url), style: `accent-color:${c.color}`, onchange: e => {
+    const item = c => h('label', { class: 'nav' }, h('input', { type: 'checkbox', class: 'check', checked: !this.hidden.has(c.url), style: `--c:${c.color}`, onchange: e => {
       if (e.target.checked) this.hidden.delete(c.url); else this.hidden.add(c.url);
       localStorage.setItem('kalender-aus', JSON.stringify([...this.hidden])); this.draw();
-    } }), h('span', {}, c.name)))));
+    } }), c.gift && icon('gift'), h('span', {}, c.name));
+    this.side.replaceChildren(h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), viewMenu(() => { this.births = null; return this.show(document.getElementById('app')); })),
+      h('div', { class: 'rows' }, h('div', { class: 'section' }, h('h2', {}, 'Kalender')), this.cals.map(item), this.births && this.births.length ? [h('h3', { class: 'sub' }, 'Aus Kontakten'), item(BDAY)] : null));
   },
-  step(n) { const c = this.cursor; this.cursor = this.mode === 'week' ? new Date(c.getFullYear(), c.getMonth(), c.getDate() + 7 * n) : new Date(c.getFullYear(), c.getMonth() + n, 1); return this.load(); },
+  step(n) { const c = this.cursor, d = { day: 1, week: 7 }[this.mode]; this.cursor = d ? new Date(c.getFullYear(), c.getMonth(), c.getDate() + d * n) : new Date(c.getFullYear(), c.getMonth() + n, 1); return this.load(); },
   range() {
-    const c = this.cursor, first = this.mode === 'week' ? c : new Date(c.getFullYear(), c.getMonth(), 1);
+    const c = this.cursor, week = this.mode === 'week', first = week ? c : new Date(c.getFullYear(), c.getMonth(), 1);
     const from = new Date(first.getFullYear(), first.getMonth(), first.getDate() - (first.getDay() + 6) % 7);
-    return [from, new Date(from.getFullYear(), from.getMonth(), from.getDate() + (this.mode === 'week' ? 7 : 42))];
+    const days = week ? 7 : Math.ceil((new Date(c.getFullYear(), c.getMonth() + 1, 0).getDate() + (first.getDay() + 6) % 7) / 7) * 7;
+    return [from, new Date(from.getFullYear(), from.getMonth(), from.getDate() + days), days];
   },
   async load() {
     const token = ++this.token, [from, to] = this.range();
-    this.events = []; this.draw(); this.grid.classList.add('busy');
+    this.events = []; this.picked = null; this.draw(); this.grid.classList.add('busy');
     const failed = [];
     const lists = await Promise.all(this.cals.map(async cal => { try { return (await Dav.events(cal, from, to)).flatMap(i => Ical.instances(i, from, to).map(e => ({ ...e, cal }))); } catch (e) { if (e.login) throw e; failed.push(cal.name + ': ' + e.message); return []; } }));
     if (token !== this.token) return;
@@ -37,50 +54,111 @@ const CalendarView = {
     this.grid.classList.remove('busy'); this.draw();
     if (failed.length) toast('Nicht geladen – ' + failed.join('; '), true);
   },
-  on(day) { const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1); return this.events.filter(e => !this.hidden.has(e.cal.url) && e.start < next && (e.end > day || +e.start >= +day)); },
+  on(day) { const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1); return [...this.birthsOn(day), ...this.events.filter(e => !this.hidden.has(e.cal.url) && e.start < next && (e.end > day || +e.start >= +day))]; },
   time: d => d.toLocaleTimeString('de', { hour: '2-digit', minute: '2-digit' }),
-  chip(e, day) { return h('button', { type: 'button', class: 'ev' + (e.day ? ' full' : ''), style: `--c:${e.cal.color}`, title: e.title, onclick: x => { x.stopPropagation(); this.details(e); } }, !e.day && e.start >= day ? h('time', {}, this.time(e.start)) : null, h('span', {}, e.title)); },
+  movable: e => e.cal.writable && !e.people && !e.series,
+  chip(e, day) {
+    return h('button', { type: 'button', class: 'ev' + (e.day ? ' full' : '') + (this.picked === e ? ' on' : ''), style: `--c:${e.cal.color}`, title: e.title, onclick: x => { x.stopPropagation(); this.details(e); }, ondblclick: x => x.stopPropagation(),
+      oncontextmenu: x => { x.preventDefault(); x.stopPropagation(); this.menu(e, x.clientX, x.clientY); }, draggable: this.movable(e) && !touch(),
+      ondragstart: x => { this.drag = { e, day, dy: x.clientY - x.currentTarget.getBoundingClientRect().top }; x.dataTransfer.effectAllowed = 'move'; x.dataTransfer.setData('text/plain', e.title); }, ondragend: () => { this.drag = null; } },
+    e.cal.gift ? icon('gift') : !e.day && e.start >= day ? h('time', {}, this.time(e.start)) : null, h('span', {}, e.title));
+  },
+  menu(e, x, y) {
+    const can = e.cal.writable && !e.people;
+    openMenu(x, y, [{ icon: 'select', text: 'Details anzeigen', run: () => this.details(e) }, ...(can ? [{ icon: 'compose', text: 'Bearbeiten …', run: () => this.edit(e) }, null, { icon: 'trash', text: 'Löschen …', danger: true, run: () => this.remove(e) }] : [])]);
+  },
+  emptyMenu(x, day, exact) { x.preventDefault(); openMenu(x.clientX, x.clientY, [{ icon: 'plus', text: 'Neuer Termin …', run: () => this.edit(null, day, exact) }]); },
+  // Ziel fuer das Ziehen von Terminen. at(event) liefert den neuen Beginn.
+  target(el, at) {
+    el.addEventListener('dragover', x => { if (this.drag) { x.preventDefault(); x.dataTransfer.dropEffect = 'move'; el.classList.add('drop'); } });
+    el.addEventListener('dragleave', x => { if (!el.contains(x.relatedTarget)) el.classList.remove('drop'); });
+    el.addEventListener('drop', guard(async x => { x.preventDefault(); el.classList.remove('drop'); const d = this.drag; this.drag = null; if (d) await this.move(d.e, at(x, d)); }));
+    return el;
+  },
+  // Verschiebt um ganze Tage: Uhrzeit bleibt.
+  shift(d, day) { const s = d.e.start, n = Math.round((Date.UTC(day.getFullYear(), day.getMonth(), day.getDate()) - Date.UTC(d.day.getFullYear(), d.day.getMonth(), d.day.getDate())) / DAY); return new Date(s.getFullYear(), s.getMonth(), s.getDate() + n, s.getHours(), s.getMinutes(), s.getSeconds()); },
+  async move(e, start) {
+    if (+start === +e.start || !this.movable(e)) return;
+    const wall = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+    const set = e.day ? { DTSTART: Ical.line('DTSTART', wall(start), true), DTEND: Ical.line('DTEND', wall(start) + wall(e.end) - wall(e.start), true) }
+      : { DTSTART: Ical.line('DTSTART', +start, false, 'UTC'), DTEND: Ical.line('DTEND', +start + (e.end - e.start), false, 'UTC') };
+    this.grid.classList.add('busy');
+    try { await Dav.put(e.item.url, 'text/calendar', Ical.rewrite(e.item.data, { set }), e.item.etag); toast('Verschoben auf ' + start.toLocaleDateString('de', { weekday: 'short', day: 'numeric', month: 'long' }) + (e.day ? '' : ', ' + this.time(start))); } finally { await this.load(); }
+  },
   draw() {
-    const [from] = this.range(), c = this.cursor, today = new Date().toDateString(), at = i => new Date(from.getFullYear(), from.getMonth(), from.getDate() + i);
-    this.title.textContent = c.toLocaleDateString('de', { month: 'long', year: 'numeric' });
+    const [from, , days] = this.range(), c = this.cursor, today = new Date().toDateString(), at = i => new Date(from.getFullYear(), from.getMonth(), from.getDate() + i);
+    this.title.replaceChildren(h('b', {}, c.toLocaleDateString('de', { month: 'long' })), ' ' + c.getFullYear());
     for (const b of this.modes.children) b.setAttribute('aria-pressed', String(b.dataset.mode === this.mode));
-    this.grid.classList.toggle('week', this.mode === 'week'); this.grid.classList.toggle('month', this.mode !== 'week');
-    if (this.mode === 'week') this.drawWeek(at, today); else {
-      this.grid.replaceChildren(...['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map(d => h('div', { class: 'wd' }, d)), ...Array.from({ length: 42 }, (_, i) => {
+    const old = this.grid.querySelector('.wbody'), top = old && this.grid.dataset.mode === this.mode ? old.scrollTop : (c.toDateString() === today ? Math.max(0, new Date().getHours() - 4) : 7) * HOUR;
+    this.grid.dataset.mode = this.mode; this.grid.className = `grid ${this.mode === 'day' ? 'oneday' : this.mode}` + (this.grid.classList.contains('busy') ? ' busy' : '');
+    if (this.mode === 'week') this.grid.replaceChildren(...this.hours(Array.from({ length: 7 }, (_, i) => at(i)), today));
+    else if (this.mode === 'day') this.drawDay(at, days, today);
+    else {
+      this.grid.style.gridTemplateRows = `34px repeat(${days / 7},minmax(0,1fr))`;
+      this.grid.replaceChildren(...['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d, i) => h('div', { class: 'wd' + (new Date().getMonth() === c.getMonth() && new Date().getFullYear() === c.getFullYear() && (new Date().getDay() + 6) % 7 === i ? ' now' : '') }, d)), ...Array.from({ length: days }, (_, i) => {
         const d = at(i), list = this.on(d);
-        return h('div', { class: 'day' + (d.getMonth() !== c.getMonth() ? ' out' : '') + (d.toDateString() === today ? ' today' : '') + (d.toDateString() === c.toDateString() ? ' sel' : ''), onclick: () => { this.cursor = d; if (d.getMonth() === c.getMonth()) this.draw(); else guard(() => this.load())(); }, ondblclick: () => this.edit(null, d) },
-          h('button', { type: 'button', class: 'num', 'aria-label': d.toLocaleDateString('de', { dateStyle: 'full' }) + `, ${list.length} Termine` }, String(d.getDate())), list.slice(0, list.length > 4 ? 3 : 4).map(e => this.chip(e, d)), list.length > 4 ? h('small', { class: 'more' }, `+${list.length - 3} weitere`) : null,
-          h('span', { class: 'dots' }, list.slice(0, 4).map(e => h('i', { style: `background:${e.cal.color}` }))));
+        return this.target(h('div', { class: 'day' + (d.getMonth() !== c.getMonth() ? ' out' : '') + (i % 7 > 4 ? ' end' : '') + (d.toDateString() === today ? ' today' : '') + (d.toDateString() === c.toDateString() ? ' sel' : ''), onclick: () => { this.cursor = d; if (d.getMonth() === c.getMonth()) { for (const x of this.grid.querySelectorAll('.sel')) x.classList.remove('sel'); this.grid.children[i + 7].classList.add('sel'); this.drawAgenda(); } else guard(() => this.load())(); }, ondblclick: () => this.edit(null, d), oncontextmenu: x => this.emptyMenu(x, d) },
+          h('button', { type: 'button', class: 'num', 'aria-label': d.toLocaleDateString('de', { dateStyle: 'full' }) + `, ${list.length} Termine` }, String(d.getDate())), list.slice(0, list.length > 4 ? 3 : 4).map(e => this.chip(e, d)), list.length > 4 ? h('button', { type: 'button', class: 'more', onclick: x => { x.stopPropagation(); this.cursor = d; this.mode = 'day'; guard(() => this.load())(); } }, `+${list.length - 3} weitere`) : null,
+          h('span', { class: 'dots' }, list.slice(0, 4).map(e => h('i', { style: `background:${e.cal.color}` })))), (x, g) => this.shift(g, d));
       }));
     }
-    const list = this.on(new Date(c.getFullYear(), c.getMonth(), c.getDate()));
+    const body = this.grid.querySelector('.wbody'); if (body) { body.scrollTop = top; this.now(); }
+    if (this.mode !== 'month') this.grid.style.gridTemplateRows = '';
+    this.drawAgenda();
+  },
+  drawAgenda() {
+    const c = this.cursor, list = this.on(new Date(c.getFullYear(), c.getMonth(), c.getDate()));
+    this.agenda.hidden = this.mode !== 'month';
     this.agenda.replaceChildren(h('h2', {}, c.toLocaleDateString('de', { weekday: 'long', day: 'numeric', month: 'long' })), ...(list.length ? list.map(e => h('button', { type: 'button', class: 'item', style: `--c:${e.cal.color}`, onclick: () => this.details(e) }, h('time', {}, e.day ? 'ganztägig' : this.time(e.start)), h('span', {}, h('strong', {}, e.title), e.location ? h('small', {}, e.location) : null))) : [h('p', { class: 'muted' }, 'Keine Termine')]));
   },
-  drawWeek(at, today) {
-    const head = h('div', { class: 'whead' }, h('span'), Array.from({ length: 7 }, (_, i) => { const d = at(i); return h('div', { class: d.toDateString() === today ? 'today' : '' }, h('span', {}, d.toLocaleDateString('de', { weekday: 'short' }) + ' '), h('b', {}, String(d.getDate())), this.on(d).filter(e => e.day).map(e => this.chip(e, d))); }));
-    const hours = h('div', { class: 'hours' }, Array.from({ length: 24 }, (_, i) => h('span', {}, i ? `${i}:00` : '')));
-    const cols = Array.from({ length: 7 }, (_, i) => {
-      const d = at(i), next = at(i + 1), col = h('div', { class: 'col', onclick: e => { if (e.target === col) { const t = new Date(d); t.setHours(Math.floor(e.offsetY / 48)); this.edit(null, t, true); } } });
-      const list = this.on(d).filter(e => !e.day), lanes = [];
-      const placed = list.map(e => { const s = Math.max(e.start, d), n = Math.max(s + 20 * 60000, Math.min(e.end, next)); let l = lanes.findIndex(x => x <= s); if (l < 0) l = lanes.push(0) - 1; lanes[l] = n; return { e, s, n, l }; });
+  // Stundenraster fuer einen oder mehrere Tage
+  hours(dates, today) {
+    const cols = `grid-template-columns:72px repeat(${dates.length},minmax(0,1fr))`;
+    const head = h('div', { class: 'whead', style: cols }, dates.length > 1 ? [h('span'), dates.map(d => h('button', { type: 'button', class: 'dayname' + (d.toDateString() === today ? ' today' : ''), title: 'Tag anzeigen', onclick: guard(() => { this.cursor = d; this.mode = 'day'; return this.load(); }) }, h('b', {}, String(d.getDate())), ' ' + d.toLocaleDateString('de', { weekday: 'short' }).replace('.', '')))] : null,
+      h('span', { class: 'allday' }, 'Ganztägig'), dates.map(d => this.target(h('div', { class: 'whole', ondblclick: () => this.edit(null, d), oncontextmenu: x => this.emptyMenu(x, d) }, this.on(d).filter(e => e.day).map(e => this.chip(e, d))), (x, g) => this.shift(g, d))));
+    const columns = dates.map(d => {
+      const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+      const hour = x => new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.min(23, Math.max(0, Math.floor((x.clientY - col.getBoundingClientRect().top) / HOUR))));
+      const create = x => { if (x.target === col) this.edit(null, hour(x), true); };
+      const col = h('div', { class: 'col' + (d.getDay() % 6 ? '' : ' end'), 'data-day': d.toDateString(), [touch() ? 'onclick' : 'ondblclick']: create, oncontextmenu: x => this.emptyMenu(x, hour(x), true) });
+      // Ganztaegige Termine bleiben ganztaegig: im Raster nur den Tag uebernehmen. Uhrzeiten auf Viertelstunden runden.
+      this.target(col, (x, g) => g.e.day ? this.shift(g, d) : new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, Math.min(95, Math.max(0, Math.round((x.clientY - g.dy - col.getBoundingClientRect().top) / HOUR * 4))) * 15));
+      const lanes = [], placed = this.on(d).filter(e => !e.day).map(e => { const s = Math.max(e.start, d), n = Math.max(s + 20 * 60000, Math.min(e.end, next)); let l = lanes.findIndex(x => x <= s); if (l < 0) l = lanes.push(0) - 1; lanes[l] = n; return { e, s, n, l }; });
       for (const p of placed) {
         const m = t => { const x = new Date(t); return t >= +next ? 1440 : x.getHours() * 60 + x.getMinutes(); }, b = this.chip(p.e, d);
-        b.style.cssText += `;top:${m(p.s) * 0.8}px;height:${Math.max(18, (m(p.n) - m(p.s)) * 0.8 - 2)}px;left:${p.l * 100 / lanes.length}%;width:calc(${100 / lanes.length}% - 3px)`;
+        b.style.cssText += `;top:${m(p.s) * HOUR / 60}px;height:${Math.max(18, (m(p.n) - m(p.s)) * HOUR / 60 - 2)}px;left:${p.l * 100 / lanes.length}%;width:calc(${100 / lanes.length}% - 3px)`;
         col.append(b);
       }
       return col;
     });
-    const body = h('div', { class: 'wbody' }, hours, cols);
-    this.grid.replaceChildren(head, body);
-    body.scrollTop = 7 * 48;
+    return [head, h('div', { class: 'wbody', style: cols }, h('div', { class: 'hours' }, Array.from({ length: 24 }, (_, i) => h('span', {}, i ? String(i).padStart(2, '0') + ' Uhr' : ''))), columns)];
   },
-  details(e) {
+  now() {
+    const body = this.grid && this.grid.querySelector('.wbody'); if (!body) return;
+    body.querySelectorAll('.nowline,.nowdot').forEach(e => e.remove());
+    const n = new Date(), col = body.querySelector(`[data-day="${n.toDateString()}"]`); if (!col) return;
+    const y = (n.getHours() * 60 + n.getMinutes()) * HOUR / 60;
+    body.append(h('div', { class: 'nowline', style: `top:${y}px` }, h('span', {}, this.time(n)))); col.append(h('i', { class: 'nowdot', style: `top:${y}px` }));
+  },
+  drawDay(at, days, today) {
+    const c = this.cursor, d = new Date(c.getFullYear(), c.getMonth(), c.getDate());
+    this.panel = h('div', { class: 'panel' });
+    this.grid.replaceChildren(h('div', { class: 'left' }, h('div', { class: 'bigday' }, h('strong', {}, String(d.getDate())), d.toLocaleDateString('de', { weekday: 'long' })), this.hours([d], today)),
+      h('div', { class: 'right' }, h('div', { class: 'mini' }, ['M', 'D', 'M', 'D', 'F', 'S', 'S'].map(x => h('b', {}, x)), Array.from({ length: days }, (_, i) => { const x = at(i); return x.getMonth() !== c.getMonth() ? h('span') : h('button', { type: 'button', class: (x.toDateString() === today ? 'today' : '') + (+x === +d ? ' sel' : '') + (this.on(x).length ? ' has' : ''), 'aria-label': x.toLocaleDateString('de', { dateStyle: 'full' }), onclick: () => { this.cursor = x; this.picked = null; this.draw(); } }, String(x.getDate())); })), this.panel));
+    this.drawPanel();
+  },
+  drawPanel() { const e = this.picked; this.panel.replaceChildren(e ? h('div', { class: 'about' }, h('h2', {}, e.title), this.facts(e), h('div', { class: 'actions' }, e.cal.writable && !e.people ? [h('button', { type: 'button', class: 'danger', onclick: () => this.remove(e) }, 'Löschen'), h('button', { type: 'button', onclick: () => this.edit(e) }, 'Bearbeiten')] : null)) : empty('Kein Ereignis ausgewählt')); },
+  facts(e) {
     const end = e.day ? new Date(e.end - 1) : e.end, same = e.start.toDateString() === end.toDateString(), date = d => d.toLocaleDateString('de', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
     const when = e.day ? date(e.start) + (same ? '' : ' – ' + date(end)) : `${date(e.start)}, ${this.time(e.start)} – ${same ? '' : date(end) + ', '}${this.time(end)}`;
-    const editable = e.cal.writable && !e.people;
     const row = (k, v) => v && h('div', { class: 'kv' }, h('span', {}, k), h('div', {}, v));
-    const close = dialog(e.title, h('div', {}, row('Wann', when), row('Kalender', e.cal.name), row('Ort', e.location), row('Notizen', e.notes), e.series && row('Serie', 'Dieser Termin wiederholt sich.'),
-      e.people && e.cal.writable ? h('p', { class: 'muted' }, 'Termine mit Teilnehmern änderst du auf iCloud.com, damit keine Absagen oder Änderungen ungewollt verschickt werden.') : null), [
+    return h('div', {}, row('Wann', when), row('Kalender', e.cal.name), row('Ort', e.location), row('Notizen', e.notes), e.series && row('Serie', 'Dieser Termin wiederholt sich.'),
+      e.people && e.cal.writable ? h('p', { class: 'muted' }, 'Termine mit Teilnehmern änderst du auf iCloud.com, damit keine Absagen oder Änderungen ungewollt verschickt werden.') : null);
+  },
+  details(e) {
+    if (this.mode === 'day' && this.panel.offsetParent) { this.picked = e; this.draw(); return; }
+    const editable = e.cal.writable && !e.people;
+    const close = dialog(e.title, this.facts(e), [
       ...(editable ? [{ text: 'Löschen', kind: 'danger', run: () => { close(); this.remove(e); return false; } }, { text: 'Bearbeiten', run: () => { close(); this.edit(e); return false; } }] : []), { text: 'Fertig', kind: 'primary' }]);
   },
   remove(e) {
