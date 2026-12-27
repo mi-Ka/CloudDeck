@@ -1,25 +1,19 @@
 'use strict';
 // Zuletzt gesehener Stand auf diesem Geraet: Ansichten erscheinen sofort und werden danach mit iCloud abgeglichen.
-// Liegt im privaten Speicher der App und wird beim Trennen des Kontos geloescht. Ohne Speicher laeuft alles wie sonst, nur langsamer.
+// Die native App legt ihn verschluesselt ab und loescht ihn beim Trennen des Kontos. Bewusst nicht IndexedDB: Mit mehreren
+// Ansichten zugleich blieb dort unter Windows der Speicherdienst des Browsers stehen und riss alle Ansichten mit.
 const Cache = {
-  db: null,
-  open() {
-    return this.db = this.db || new Promise((done, bad) => {
-      const r = indexedDB.open('clouddeck', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('stand');
-      r.onsuccess = () => done(r.result); r.onerror = () => bad(r.error);
-    });
+  last: new Map(),
+  mail: () => Setup.account && Setup.account.mail,
+  async get(key) {
+    const mail = this.mail(); if (!mail) return;
+    try { const text = await Native.call('stand', { mail, key }); if (text) { this.last.set(key, text); return JSON.parse(text); } } catch (e) { console.warn('Speicher', e); }
   },
-  async use(mode, fn) {
-    const t = (await this.open()).transaction('stand', mode), r = fn(t.objectStore('stand'));
-    return new Promise((done, bad) => { t.oncomplete = () => done(r.result); t.onerror = t.onabort = () => bad(t.error); });
-  },
-  // Antwortet der Speicher nicht, geht es nach kurzer Zeit ohne ihn weiter.
-  soon: p => Promise.race([p, new Promise((_, bad) => setTimeout(() => bad(new Error('Speicher antwortet nicht')), 2000))]),
-  key: k => Setup.account && Setup.account.mail + '|' + k,
-  async get(k) { try { return this.key(k) ? await this.soon(this.use('readonly', s => s.get(this.key(k)))) : undefined; } catch (e) { console.warn('Speicher', e); } },
-  async set(k, v) { try { if (this.key(k)) await this.use('readwrite', s => s.put(v, this.key(k))); } catch (e) { console.warn('Speicher', e); } },
-  async clear() { try { await this.soon(this.use('readwrite', s => s.clear())); } catch (e) { console.warn('Speicher', e); } }
+  async set(key, value) {
+    const mail = this.mail(), text = JSON.stringify(value); if (!mail || this.last.get(key) === text) return;
+    this.last.set(key, text);
+    try { await Native.call('stand', { mail, key, text }); } catch (e) { this.last.delete(key); console.warn('Speicher', e); }
+  }
 };
 // Adressbuch: gemeinsam fuer Kontakte, Geburtstage und die Vorschlaege beim Schreiben.
 const Book = {

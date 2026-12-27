@@ -1,7 +1,7 @@
 'use strict';
 const LABELS = { cell: 'Mobil', iphone: 'iPhone', home: 'Privat', work: 'Arbeit', main: 'Haupt', other: 'Andere', homepage: 'Webseite' };
 const ContactsView = {
-  root: 1, all: [], groups: [], group: null, book: null, current: null, shown: [], sel: new Set(), anchor: null, picking: false, data: null, first: localStorage.getItem('kontakte-vorname') !== 'nein',
+  all: [], groups: [], group: null, book: null, current: null, shown: [], sel: new Set(), anchor: null, picking: false, data: null, first: localStorage.getItem('kontakte-vorname') !== 'nein',
   async show(app) {
     this.side = h('div', { class: 'rows' }); this.box = h('div', { class: 'rows', role: 'listbox', 'aria-multiselectable': 'true', 'aria-label': 'Kontakte', onkeydown: e => this.keys(e) });
     this.head = h('header', { class: 'tools' }); this.bulk = h('div', { class: 'bulk' });
@@ -28,7 +28,7 @@ const ContactsView = {
     this.group = this.group && this.groups.find(g => g.item.url === this.group.item.url) || null;
     this.sel.clear(); this.picking = false; this.sortAll();
     const c = this.all.find(x => x.item.url === (select || (this.current && this.current.item.url)));
-    if (c) this.open(c, !select); else { this.current = null; this.closeDetail(); }
+    if (c) this.open(c, !select); else { this.current = null; this.many(); if (active === this && document.body.dataset.pane === '2') pane(1); }
   },
   sortAll() { const k = this.first ? 'byFirst' : 'sort'; this.all.sort((a, b) => a[k].localeCompare(b[k], 'de')); this.drawSide(); this.draw(); },
   inGroup(g) { const ids = new Set(g.members.map(u => u.toLowerCase())); return this.all.filter(c => ids.has(c.uid.toLowerCase())); },

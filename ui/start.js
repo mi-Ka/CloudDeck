@@ -5,7 +5,7 @@ const hosts = {};
 let active = null, warmed = false;
 const start = guard(async () => {
   Setup.account = Setup.account || await Native.call('account');
-  if (!Setup.account) { Cache.clear(); return Setup.show(); }
+  if (!Setup.account) return Setup.show();
   Setup.open = false;
   const name = location.hash.slice(1) in Views ? location.hash.slice(1) : 'mail';
   if (active) { active.pane = +document.body.dataset.pane; active.hide(); }
@@ -14,7 +14,7 @@ const start = guard(async () => {
   const app = document.getElementById('app'), old = hosts[name] && hosts[name].isConnected;
   if (!old) { app.querySelector('.setup')?.remove(); app.append(hosts[name] = h('div', { class: 'host' })); }
   for (const k in hosts) hosts[k].hidden = k !== name;
-  if (old) { pane(active.pane); await active.resume(); } else await active.show(hosts[name]);
+  if (old) { pane(active.pane || 1); /* nie in der Seitenleiste landen */ await active.resume(); } else await active.show(hosts[name]);
   if (!warmed && name === 'mail') { warmed = true; setTimeout(() => warm().catch(e => console.warn(e.message)), 1500); }
 });
 // Kalender und Kontakte einmal im Hintergrund holen, damit schon das erste Oeffnen schnell geht.
@@ -38,7 +38,7 @@ window.__back = () => {
   if (Setup.open || !active) return false;
   if (active.back && active.back()) return true;
   const n = +document.body.dataset.pane;
-  if (innerWidth <= 640 && n > (active.root || 0)) { pane(n - 1); return true; }
+  if (innerWidth <= 640 && n !== 1) { pane(1); return true; } // aus der Mail wie aus der Seitenleiste zur Hauptansicht
   return false;
 };
 addEventListener('hashchange', start);

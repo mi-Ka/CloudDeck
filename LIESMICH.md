@@ -68,7 +68,7 @@ als `CloudDeck-<versionCode>.apk` an ein neues GitHub-Release hängen.
 
 - Das App-Passwort liegt verschlüsselt auf dem Gerät: Windows-Datenschutz (DPAPI) in `%LOCALAPPDATA%\CloudDeck`, auf Android per Keystore. Es geht nur an Apples Server.
 - Damit Ansichten sofort erscheinen, merkt sich CloudDeck auf dem Gerät Kontakte, Termine und die ersten 40 Zeilen des Eingangs (Absender, Betreff, Textanfang).
-  Sie liegen unverschlüsselt im privaten App-Speicher (Windows: `%LOCALAPPDATA%\CloudDeck`). „Konto trennen“ löscht sie.
+  Sie liegen genauso verschlüsselt wie das App-Passwort (Windows: `%LOCALAPPDATA%\CloudDeck\stand`). „Konto trennen“ löscht sie.
 - `%USERPROFILE%\android-build\clouddeck.keystore` und `clouddeck.pass` aufheben: Nur damit lassen sich Updates über die installierte Android-App legen.
 
 ## Neu bauen

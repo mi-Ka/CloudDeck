@@ -11,7 +11,7 @@ const WORDS = {
 };
 const num = n => n.toLocaleString('de');
 const MailView = {
-  root: 1, folders: [], folder: null, uids: [], rows: [], current: null, query: '', filter: '', token: 0, timer: null, contacts: null, unread: 0,
+  folders: [], folder: null, uids: [], rows: [], current: null, query: '', filter: '', token: 0, timer: null, contacts: null, unread: 0,
   sel: new Set(), anchor: null, picking: false, drag: null, cat: '', known: new Map(), catUnread: {}, counted: 0, run: null,
   flagged: { role: 'flagged', raw: Imap.ALL, virtual: true, name: 'Markiert', unread: 0, count: 0 },
 
@@ -40,7 +40,7 @@ const MailView = {
   // Eingang vom letzten Mal: steht sofort da, der Abgleich folgt.
   async restore() {
     const old = await Cache.get('post'); if (!old || !old.folders.length) return;
-    this.folders = old.folders; this.folder = this.byRole('inbox') || this.folders[0]; this.uids = old.uids; this.rows = old.rows; this.next = this.rows.length;
+    this.folders = old.folders; this.folder = this.byRole('inbox') || this.folders[0]; this.uids = old.uids; this.rows = old.rows.map(r => ({ ...r, date: new Date(r.date) })); this.next = this.rows.length;
     this.unread = old.unread; this.catUnread = old.cats; this.flagged.count = old.flagged; Imap.sources = this.sourcesOf();
     this.title.textContent = this.here(); this.drawSide(); this.drawRows(); this.drawInfo();
   },

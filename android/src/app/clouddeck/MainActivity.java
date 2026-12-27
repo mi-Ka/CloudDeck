@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(bar);
         FrameLayout pages = new FrameLayout(this);
+        Store.dropOldStand(this);
         web = new WebView(this);
         local = new WebView(this);
         local.setBackgroundColor(bar);
@@ -333,7 +334,6 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Abbrechen", null)
                 .setPositiveButton("Löschen", (d, w) -> {
                     bridge.forget();
-                    if (localLoaded) local.evaluateJavascript("Setup.account=null;Cache.clear()", null);
                     WebStorage.getInstance().deleteAllData();
                     localLoaded = false;
                     web.clearCache(true);

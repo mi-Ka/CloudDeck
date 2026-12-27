@@ -2,7 +2,7 @@
 const DAY = 86400000;
 const HOUR = 56, BDAY = { url: 'geburtstage', name: 'Geburtstage', color: '#8e8e93', writable: false, gift: true };
 const CalendarView = {
-  root: 1, cals: [], hidden: new Set(JSON.parse(localStorage.getItem('kalender-aus') || '[]')), mode: localStorage.getItem('kalender-ansicht') || 'month', cursor: new Date(), events: [], births: null, months: new Map(), month: '', loaded: 0, token: 0, drag: null, picked: null, timer: null,
+  cals: [], hidden: new Set(JSON.parse(localStorage.getItem('kalender-aus') || '[]')), mode: localStorage.getItem('kalender-ansicht') || 'month', cursor: new Date(), events: [], births: null, months: new Map(), month: '', loaded: 0, token: 0, drag: null, picked: null, timer: null,
   async show(app) {
     this.side = h('nav', { class: 'side', 'aria-label': 'Kalender' });
     this.title = h('h1', {}); this.grid = h('div', { class: 'grid' }); this.agenda = h('div', { class: 'agenda' });
@@ -43,7 +43,7 @@ const CalendarView = {
       if (e.target.checked) this.hidden.delete(c.url); else this.hidden.add(c.url);
       localStorage.setItem('kalender-aus', JSON.stringify([...this.hidden])); this.draw();
     } }), c.gift && icon('gift'), h('span', {}, c.name));
-    this.side.replaceChildren(grip('side'), h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), viewMenu(() => { this.loaded = 0; return this.resume(); })),
+    this.side.replaceChildren(grip('side'), h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), h('button', { type: 'button', class: 'pill phone', onclick: () => pane(1) }, 'Fertig'), viewMenu(() => { this.loaded = 0; return this.resume(); })),
       h('div', { class: 'rows' }, h('div', { class: 'section' }, h('h2', {}, 'Kalender')), this.cals.map(item), this.births && this.births.length ? [h('h3', { class: 'sub' }, 'Aus Kontakten'), item(BDAY)] : null));
   },
   step(n) { const c = this.cursor, d = { day: 1, week: 7 }[this.mode]; this.cursor = d ? new Date(c.getFullYear(), c.getMonth(), c.getDate() + d * n) : new Date(c.getFullYear(), c.getMonth() + n, 1); return this.look(); },

@@ -49,6 +49,7 @@ class Bridge {
         Push.stop(app);
         Push.forget(app);
         use(null);
+        Store.clearStand(app);
         app.showUnread(0);
     }
 
@@ -111,6 +112,7 @@ class Bridge {
                 try { test.imap("INBOX", "NOOP", null); } finally { test.close(); }
                 Store.save(app, neu);
                 use(neu);
+                Store.clearStand(app);
                 Push.stop(app);
                 Push.forget(app);
                 app.askForNotifications();
@@ -124,6 +126,15 @@ class Bridge {
             case "web": app.openOnWeb(a.getString("service")); return true;
             case "open": open(Uri.parse(a.getString("url"))); return true;
             case "save": save(a.getString("name"), a.optString("type"), bytes(a, "data")); return true;
+        }
+        if (op.equals("stand")) {
+            // Gemerkter Stand der Ansichten; gehoert immer zum angemeldeten Konto.
+            Net.Account mine = account;
+            if (mine == null || !mine.mail.equals(a.getString("mail"))) return null;
+            String key = a.getString("key");
+            if (!a.has("text")) return Store.loadStand(app, key);
+            Store.saveStand(app, key, a.getString("text"), () -> account == mine);
+            return true;
         }
         Net n = net;
         if (n == null) throw new Net.LoginException("Bitte zuerst verbinden.");

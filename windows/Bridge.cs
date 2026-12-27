@@ -8,6 +8,8 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -41,6 +43,7 @@ namespace CloudDeck
         public Bridge(string dir, Form owner)
         {
             this.dir = dir; this.owner = owner;
+            Stand.DropOld(dir);
             Use(Account.Load(dir));
         }
 
@@ -55,6 +58,7 @@ namespace CloudDeck
         {
             Account.Delete(dir);
             Use(null);
+            Stand.Clear(dir);
             UnreadChanged(0);
         }
 
@@ -121,7 +125,7 @@ namespace CloudDeck
                 case "login":
                     Account neu = new Account { AppleId = Clean(a["appleId"]), Mail = Clean(a["mail"]), Name = Clean(a["name"]), Password = Clean(a["password"]) };
                     await Task.Run(delegate { Net test = new Net(neu); try { test.Imap("INBOX", "NOOP", null); } finally { test.Close(); } });
-                    neu.Save(dir); Use(neu); AccountChanged(core); Poll();
+                    neu.Save(dir); Use(neu); Stand.Clear(dir); AccountChanged(core); Poll();
                     return true;
                 case "wanted": long uid = Wanted; Wanted = 0; return uid;
                 case "push":
@@ -131,6 +135,14 @@ namespace CloudDeck
                 case "web": OpenWeb((string)a["service"]); return true;
                 case "open": Hosts.OpenExternally((string)a["url"]); return true;
                 case "save": return Save((string)a["name"], Bytes(a["data"]));
+            }
+            if (op == "stand")
+            {
+                // Gemerkter Stand der Ansichten; gehoert immer zum angemeldeten Konto.
+                if (account == null || account.Mail != (string)a["mail"]) return null;
+                string key = (string)a["key"];
+                if (a.ContainsKey("text")) { string text = (string)a["text"]; Account mine = account; await Task.Run(delegate { Stand.Save(dir, key, text, delegate { return account == mine; }); }); return true; }
+                return await Task.Run(delegate { return Stand.Load(dir, key); });
             }
             Net n = net;
             if (n == null) throw new LoginException("Bitte zuerst verbinden.");
@@ -175,6 +187,54 @@ namespace CloudDeck
                 using (StreamWriter w = new StreamWriter(new FileStream(h, FileAccess.Write))) w.Write("[ZoneTransfer]\r\nZoneId=3\r\n");
             }
         }
+    }
+
+    // Zuletzt gesehene Listen, damit Ansichten sofort erscheinen. Verschluesselt fuer dieses Windows-Benutzerkonto.
+    static class Stand
+    {
+        static readonly object gate = new object();
+        static string Folder(string dir) { return Path.Combine(dir, "stand"); }
+        static string FileOf(string dir, string key)
+        {
+            if (key.Length == 0 || !key.All(delegate(char c) { return c == '-' || (c >= 'a' && c <= 'z'); })) throw new ArgumentException("Ungültiger Name");
+            return Path.Combine(Folder(dir), key + ".bin");
+        }
+
+        public static void Save(string dir, string key, string text, Func<bool> valid)
+        {
+            string file = FileOf(dir, key);
+            byte[] data = ProtectedData.Protect(Encoding.UTF8.GetBytes(text), null, DataProtectionScope.CurrentUser);
+            lock (gate)
+            {
+                if (!valid()) return; // Konto inzwischen getrennt
+                Directory.CreateDirectory(Folder(dir));
+                File.WriteAllBytes(file + ".neu", data);
+                File.Delete(file);
+                File.Move(file + ".neu", file);
+            }
+        }
+
+        public static string Load(string dir, string key)
+        {
+            string file = FileOf(dir, key);
+            lock (gate)
+            {
+                if (!File.Exists(file)) return null;
+                try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(file), null, DataProtectionScope.CurrentUser)); }
+                catch (CryptographicException) { File.Delete(file); return null; } // beschaedigt: neu laden
+            }
+        }
+
+        // Unverschluesselter Stand aus Version 1.6; vor dem Start des Browsers entfernen.
+        public static void DropOld(string dir)
+        {
+            string old = Path.Combine(dir, @"Profil\EBWebView\Default\IndexedDB\https_clouddeck.example_0.indexeddb.leveldb");
+            try { if (Directory.Exists(old)) Directory.Delete(old, true); }
+            catch (IOException ex) { Debug.WriteLine(ex.Message); } // noch in Benutzung: beim naechsten Start
+            catch (UnauthorizedAccessException ex) { Debug.WriteLine(ex.Message); }
+        }
+
+        public static void Clear(string dir) { lock (gate) if (Directory.Exists(Folder(dir))) Directory.Delete(Folder(dir), true); }
     }
 
     // Zahl auf dem Symbol in der Taskleiste und neben der Uhr.

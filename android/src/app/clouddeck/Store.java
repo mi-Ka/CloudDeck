@@ -4,14 +4,22 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.Base64;
+import java.util.function.BooleanSupplier;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /** Konto verschluesselt speichern; der Schluessel liegt im Android-Keystore und verlaesst das Geraet nicht. */
 final class Store {
@@ -57,4 +65,73 @@ final class Store {
     }
 
     static void clear(Context c) { prefs(c).edit().remove(KEY).apply(); }
+
+    // ----- Zuletzt gesehene Listen, damit Ansichten sofort erscheinen -----
+    // Der Keystore ist fuer grosse Mengen langsam: Er schuetzt nur den Schluessel jeder Datei, dieser die Daten.
+    private static File stand(Context c, String key) {
+        if (!key.matches("[a-z-]+")) throw new IllegalArgumentException("Ungültiger Name");
+        return new File(new File(c.getNoBackupFilesDir(), "stand"), key);
+    }
+
+    static void saveStand(Context c, String key, String text, BooleanSupplier valid) throws Exception {
+        File file = stand(c, key), fresh = new File(file.getPath() + ".neu");
+        KeyGenerator g = KeyGenerator.getInstance("AES");
+        g.init(256);
+        SecretKey own = g.generateKey();
+        Cipher outer = Cipher.getInstance("AES/GCM/NoPadding"), inner = Cipher.getInstance("AES/GCM/NoPadding");
+        outer.init(Cipher.ENCRYPT_MODE, key());
+        inner.init(Cipher.ENCRYPT_MODE, own);
+        byte[] wrapped = outer.doFinal(own.getEncoded()), data = inner.doFinal(text.getBytes(StandardCharsets.UTF_8));
+        synchronized (Store.class) {
+            if (!valid.getAsBoolean()) return; // Konto inzwischen getrennt
+            file.getParentFile().mkdirs();
+            try (DataOutputStream o = new DataOutputStream(new FileOutputStream(fresh))) {
+                for (byte[] b : new byte[][]{outer.getIV(), wrapped, inner.getIV(), data}) { o.writeInt(b.length); o.write(b); }
+            }
+            java.nio.file.Files.move(fresh.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    static String loadStand(Context c, String key) throws Exception {
+        File file = stand(c, key);
+        byte[][] part = new byte[4][];
+        synchronized (Store.class) {
+            if (!file.exists()) return null;
+            try (DataInputStream i = new DataInputStream(new BufferedInputStream(new FileInputStream(file)))) {
+                for (int n = 0; n < 4; n++) {
+                    int size = i.readInt();
+                    if (size < 0 || size > file.length()) throw new java.io.EOFException();
+                    part[n] = new byte[size];
+                    i.readFully(part[n]);
+                }
+            } catch (java.io.IOException e) {
+                file.delete(); // beschaedigt: neu laden
+                return null;
+            }
+        }
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, part[0]));
+            SecretKey own = new SecretKeySpec(cipher.doFinal(part[1]), "AES");
+            cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, own, new GCMParameterSpec(128, part[2]));
+            return new String(cipher.doFinal(part[3]), StandardCharsets.UTF_8);
+        } catch (GeneralSecurityException e) {
+            return null; // Schluessel verloren: neu laden
+        }
+    }
+
+    /** Unverschluesselter Stand aus Version 1.6; vor dem Start der WebView entfernen. */
+    static void dropOldStand(Context c) {
+        File old = new File(c.getDataDir(), "app_webview/Default/IndexedDB/https_clouddeck.example_0.indexeddb.leveldb");
+        File[] all = old.listFiles();
+        if (all == null) return;
+        for (File f : all) f.delete();
+        old.delete();
+    }
+
+    static synchronized void clearStand(Context c) {
+        File[] all = new File(c.getNoBackupFilesDir(), "stand").listFiles();
+        if (all != null) for (File f : all) f.delete();
+    }
 }
