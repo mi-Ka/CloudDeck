@@ -170,7 +170,8 @@ class Bridge {
         }
         if (a.has("battery")) app.runOnUiThread(app::askForBattery);
         if (a.has("hint")) app.runOnUiThread(() -> Push.hintSettings(app));
-        return new JSONObject().put("hint", Push.hintShown(app)).put("on", Push.wanted(app)).put("lock", p.getBoolean("push-sperre", true)).put("battery", app.unrestricted());
+        if (a.has("allow")) app.runOnUiThread(() -> Push.allow(app));
+        return new JSONObject().put("allowed", Push.allowed(app)).put("live", Push.active()).put("checked", Push.checked(app)).put("error", Push.error(app)).put("hint", Push.hintShown(app)).put("on", Push.wanted(app)).put("lock", p.getBoolean("push-sperre", true)).put("battery", app.unrestricted());
     }
 
     private void open(Uri uri) {

@@ -18,6 +18,19 @@ final class Preview {
     private static String latin(byte[] b) { return new String(b, StandardCharsets.ISO_8859_1); }
     private static byte[] raw(String s) { return s.getBytes(StandardCharsets.ISO_8859_1); }
 
+    /** Fuer jede Nummer genau ein Eintrag: Laesst sich eine Mail nicht lesen, bleibt er leer, gemeldet wird sie trotzdem. */
+    static List<Preview> all(byte[] reply, List<Long> uids) {
+        List<Preview> read = new ArrayList<>(), out = new ArrayList<>();
+        try { read = parse(reply); } catch (RuntimeException | StackOverflowError e) { /* dann ohne Vorschau */ }
+        for (long uid : uids) {
+            Preview p = new Preview();
+            p.uid = uid;
+            for (Preview r : read) if (r.uid == uid) p = r;
+            out.add(p);
+        }
+        return out;
+    }
+
     static List<Preview> parse(byte[] reply) {
         String s = latin(reply);
         List<Preview> out = new ArrayList<>();
@@ -48,8 +61,10 @@ final class Preview {
             Matcher a = Pattern.compile("^\\s*\"?(.*?)\"?\\s*<([^>]*)>").matcher(from);
             p.from = a.find() ? (a.group(1).isEmpty() ? a.group(2) : a.group(1).replace("\\", "")) : from.trim();
             p.subject = words(header(head, "Subject")).trim();
-            String t = text(head, body, 0);
-            p.text = t == null ? "" : squeeze(t);
+            try {
+                String t = text(head, body, 0);
+                p.text = t == null ? "" : squeeze(t);
+            } catch (RuntimeException | StackOverflowError e) { /* Absender und Betreff genuegen */ }
             out.add(p);
         }
         return out;

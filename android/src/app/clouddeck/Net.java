@@ -122,12 +122,16 @@ class Net {
         return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
+    /** Seit Beginn von news() hat der Server nebenbei eine weitere Mail gemeldet; beim Warten wiederholt er das nicht. */
+    volatile boolean arrivals;
+
     private Reply run(String cmd, byte[] literal) throws IOException {
         String t = "a" + (++tag);
         ByteArrayOutputStream all = new ByteArrayOutputStream();
         imap.write(t + " " + cmd + (literal == null ? "" : " {" + literal.length + "}"));
         while (true) {
             String line = imap.readLine(all);
+            if (line.startsWith("* ") && line.endsWith(" EXISTS")) arrivals = true;
             if (literal != null && line.startsWith("+")) {
                 imap.write(literal);
                 imap.write("");
@@ -252,6 +256,7 @@ class Net {
     News news(long series, long last) throws IOException {
         News r = new News();
         imap("INBOX", "NOOP", null);
+        arrivals = false;
         boolean first = series != validity;
         // Zuerst alle Neuankoemmlinge, auch schon gelesene: Wird so eine Mail spaeter wieder ungelesen, ist sie trotzdem nicht neu.
         List<Long> arrived = first ? new java.util.ArrayList<>() : search("UID " + (last + 1) + ":*");

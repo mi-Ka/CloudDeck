@@ -29,7 +29,9 @@ import java.util.Set;
  */
 public class Push extends Service {
     private static final String CHANNEL = "eingang", WAITING = "dienst", TAG = "mail";
-    private static final int MOST = 5, ID = 1;
+    private static final int MOST = 20, ID = 1;
+    /** So oft wird spaetestens nachgesehen; oefter weckt Android ein ruhendes Geraet ohnehin nicht. Mobilfunk trennt stille Verbindungen unbemerkt. */
+    private static final long REST = 9 * 60000L;
     private static volatile Push running;
     private static PowerManager.WakeLock lock;
     private final Object bell = new Object();
@@ -42,13 +44,13 @@ public class Push extends Service {
     static boolean wanted(Context c) { return Store.prefs(c).getBoolean("push", true); }
     static boolean active() { return running != null; }
 
-    /** Aus dem Hintergrund verbietet Android den Start manchmal; dann bleibt die Pruefung alle 15 Minuten. */
-    static void start(Context c) {
-        if (running != null || !wanted(c) || Store.load(c) == null) return;
-        try { c.startForegroundService(new Intent(c, Push.class)); } catch (IllegalStateException e) { android.util.Log.w("CloudDeck", e); }
+    /** Aus dem Hintergrund verbietet Android den Start manchmal (false); dann prueft der Wecker selbst, siehe Start. */
+    static boolean start(Context c) {
+        if (running != null || !wanted(c) || Store.load(c) == null) return true;
+        try { c.startForegroundService(new Intent(c, Push.class)); return true; } catch (IllegalStateException e) { android.util.Log.w("CloudDeck", e); return false; }
     }
 
-    static void stop(Context c) { running = null; c.stopService(new Intent(c, Push.class)); }
+    static void stop(Context c) { running = null; c.getSystemService(AlarmManager.class).cancel(alarm(c)); c.stopService(new Intent(c, Push.class)); }
 
     static void forget(Context c) {
         Store.prefs(c).edit().remove("push-folge").remove("push-letzte").apply();
@@ -79,7 +81,7 @@ public class Push extends Service {
 
     @Override
     public int onStartCommand(Intent i, int flags, int id) {
-        try { startForeground(ID, waiting()); tidy(this); } catch (IllegalStateException e) { stopSelf(); return START_NOT_STICKY; }
+        try { startForeground(ID, waiting()); tidy(this); } catch (IllegalStateException e) { stopSelf(); return START_NOT_STICKY; } // onDestroy stellt den Wecker
         return START_STICKY;
     }
 
@@ -88,7 +90,8 @@ public class Push extends Service {
         stopped = true;
         if (running == this) running = null;
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(watcher);
-        getSystemService(AlarmManager.class).cancel(alarm(this));
+        // Beendet Android den Dienst, holt ihn der Wecker zurueck.
+        if (wanted(this) && Store.load(this) != null) ring(this, 60000); else getSystemService(AlarmManager.class).cancel(alarm(this));
         Net n = net;
         wake();
         if (n != null) new Thread(n::kill).start();
@@ -154,24 +157,26 @@ public class Push extends Service {
                 if (n == null) { net = n = new Net(account) { @Override protected void awake() { hold(Push.this); } }; idle = n.canIdle(); }
                 check(this, n);
                 pause = 5000;
-                if (poked) continue;
+                if (poked || n.arrivals) continue;
                 if (idle) {
-                    ring(15 * 60000L);
+                    ring(this, REST);
                     release();
                     n.idle();
                     hold(this);
                     continue;
                 }
             } catch (Net.LoginException e) {
+                trouble(this, e);
                 drop(n);
                 wait = 30 * 60000L; // Passwort widerrufen oder Apple gestoert: nicht dauernd anklopfen
             } catch (IOException | RuntimeException e) {
+                if (!stopped) trouble(this, e);
                 drop(n);
                 wait = pause;
                 pause = Math.min(pause * 2, 15 * 60000L);
             }
             if (stopped) break;
-            ring(wait);
+            ring(this, wait);
             release();
             synchronized (bell) {
                 try { if (!poked) bell.wait(wait); } catch (InterruptedException e) { break; }
@@ -187,13 +192,13 @@ public class Push extends Service {
     // ----- Wecker: ein schlafendes Geraet laesst Wartezeiten sonst nicht ablaufen -----
     private static PendingIntent alarm(Context c) { return PendingIntent.getBroadcast(c, 0, new Intent(c, Start.class).setAction("wecker"), PendingIntent.FLAG_IMMUTABLE); }
 
-    private void ring(long in) {
-        AlarmManager am = getSystemService(AlarmManager.class);
+    private static void ring(Context c, long in) {
+        AlarmManager am = c.getSystemService(AlarmManager.class);
         long at = SystemClock.elapsedRealtime() + in;
         try {
-            if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) { am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarm(this)); return; }
+            if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) { am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarm(c)); return; }
         } catch (SecurityException e) { android.util.Log.w("CloudDeck", e); }
-        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarm(this));
+        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarm(c));
     }
 
     private static synchronized void hold(Context c) {
@@ -210,9 +215,39 @@ public class Push extends Service {
     public static class Start extends BroadcastReceiver {
         @Override public void onReceive(Context c, Intent i) {
             hold(c);
-            if (running != null) poke(); else start(c);
+            if (running != null) { poke(); return; }
+            if (start(c)) return;
+            // Der Dienst darf gerade nicht laufen: einmal selbst nachsehen und den naechsten Wecker stellen.
+            ring(c, REST);
+            Net.Account a = Store.load(c);
+            PendingResult done = goAsync();
+            new Thread(() -> {
+                Net net = new Net(a);
+                Thread late = new Thread(() -> { SystemClock.sleep(25000); net.kill(); }); // nach 60 Sekunden bricht Android ab
+                late.setDaemon(true);
+                late.start();
+                try { check(c, net); } catch (IOException | RuntimeException e) { trouble(c, e); } finally { net.kill(); done.finish(); }
+            }).start();
         }
     }
+
+    // ----- Zustand fuer die Einstellungen -----
+    private static void trouble(Context c, Exception e) {
+        android.util.Log.w("CloudDeck", e);
+        Store.prefs(c).edit().putString("push-fehler", e instanceof Net.LoginException ? "Apple hat die Anmeldung abgelehnt" : "keine Verbindung").apply();
+    }
+
+    static long checked(Context c) { return Store.prefs(c).getLong("push-geprueft", 0); }
+    static String error(Context c) { return Store.prefs(c).getString("push-fehler", ""); }
+
+    /** Sind die Meldungen in den Einstellungen von Android erlaubt? */
+    static boolean allowed(Context c) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        NotificationChannel ch = nm.getNotificationChannel(CHANNEL);
+        return nm.areNotificationsEnabled() && (ch == null || ch.getImportance() != NotificationManager.IMPORTANCE_NONE);
+    }
+
+    static void allow(Context c) { c.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, c.getPackageName())); }
 
     // ----- Nachsehen und melden -----
     static synchronized void check(Context c, Net net) throws IOException {
@@ -220,11 +255,13 @@ public class Push extends Service {
         Net.News news = net.news(p.getLong("push-folge", -1), p.getLong("push-letzte", 0));
         Set<Integer> ids = new HashSet<>();
         for (long u : news.open) ids.add((int) u);
+        List<Long> tell = MainActivity.visible ? java.util.Collections.emptyList() : news.fresh.subList(0, Math.min(MOST, news.fresh.size()));
         StringBuilder fresh = new StringBuilder();
-        for (long u : news.fresh.subList(0, Math.min(MOST, news.fresh.size()))) fresh.append(fresh.length() == 0 ? "" : ",").append(u);
-        List<Preview> mails = fresh.length() == 0 || MainActivity.visible ? java.util.Collections.emptyList()
-                : Preview.parse(net.imap("INBOX", "UID FETCH " + fresh + " " + Preview.WHAT, null));
-        p.edit().putLong("push-folge", net.validity).putLong("push-letzte", news.last).apply();
+        for (long u : tell) fresh.append(fresh.length() == 0 ? "" : ",").append(u);
+        List<Preview> mails = tell.isEmpty() ? java.util.Collections.emptyList()
+                : Preview.all(net.imap("INBOX", "UID FETCH " + fresh + " " + Preview.WHAT, null), tell);
+        p.edit().putLong("push-folge", net.validity).putLong("push-letzte", news.last)
+                .putLong("push-geprueft", System.currentTimeMillis()).remove("push-fehler").apply();
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         for (Preview m : mails) notify(c, nm, m);
         // Anderswo gelesene oder geloeschte Mails: Meldung zuruecknehmen.
@@ -239,6 +276,7 @@ public class Push extends Service {
                 .setCategory(Notification.CATEGORY_EMAIL)
                 .setContentIntent(PendingIntent.getActivity(c, (int) m.uid, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         Notification hidden = b.setContentTitle("Neue E-Mail").setContentText("iCloud Mail").build();
+        if (m.from.isEmpty() && m.subject.isEmpty()) { nm.notify(TAG, (int) m.uid, hidden); return; }
         b.setContentTitle(from).setContentText(subject).setPublicVersion(hidden)
                 .setVisibility(Store.prefs(c).getBoolean("push-sperre", true) ? Notification.VISIBILITY_PRIVATE : Notification.VISIBILITY_SECRET)
                 .setStyle(new Notification.BigTextStyle().bigText(m.text.isEmpty() ? subject : subject + "\n" + m.text));
