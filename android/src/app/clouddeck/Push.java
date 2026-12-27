@@ -253,7 +253,8 @@ public class Push extends Service {
 
     // ----- Zustand fuer die Einstellungen -----
     private static void trouble(Context c, Throwable e) {
-        App.log(c, "Fehler: " + e);
+        StackTraceElement[] at = e.getStackTrace();
+        App.log(c, "Fehler: " + e + (at.length == 0 ? "" : " bei " + at[0] + (at.length < 2 ? "" : ", " + at[1])));
         Store.prefs(c).edit().putString("push-fehler", e instanceof Net.LoginException ? "Apple hat die Anmeldung abgelehnt" : e instanceof IOException ? "keine Verbindung" : String.valueOf(e)).apply();
     }
 
@@ -284,8 +285,9 @@ public class Push extends Service {
                 .putLong("push-geprueft", System.currentTimeMillis()).remove("push-fehler").apply();
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         Unread.show(c, news.open.size());
-        for (Preview m : mails) notify(c, nm, m, TAG);
-        App.log(c, "Geprueft: " + news.open.size() + " ungelesen, " + news.fresh.size() + " neu, " + mails.size() + " gemeldet" + (MainActivity.visible ? " (App offen)" : "") + ", bis " + news.last);
+        int told = 0;
+        for (Preview m : mails) try { notify(c, nm, m, TAG); told++; } catch (RuntimeException | StackOverflowError e) { trouble(c, e); } // die uebrigen trotzdem melden
+        App.log(c, "Geprueft: " + news.open.size() + " ungelesen, " + news.fresh.size() + " neu, " + told + " gemeldet" + (MainActivity.visible ? " (App offen)" : "") + ", bis " + news.last);
         // Anderswo gelesene oder geloeschte Mails: Meldung zuruecknehmen.
         for (StatusBarNotification s : nm.getActiveNotifications()) if (TAG.equals(s.getTag()) && !ids.contains(s.getId())) nm.cancel(TAG, s.getId());
     }
@@ -302,15 +304,22 @@ public class Push extends Service {
     private static void notify(Context c, NotificationManager nm, Preview m, String tag) {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Eingehende E-Mails mit Vorschau", NotificationManager.IMPORTANCE_HIGH));
         String subject = m.subject.isEmpty() ? "Kein Betreff" : m.subject, from = m.from.isEmpty() ? "Unbekannt" : m.from;
+        // Eigener Builder: build() liefert immer dasselbe Objekt. Aus einem gemeinsamen entstuende eine Meldung, die sich selbst enthaelt.
+        Notification hidden = blank(c, m).setContentTitle("Neue E-Mail").setContentText("iCloud Mail").build();
+        if (m.from.isEmpty() && m.subject.isEmpty()) { nm.notify(tag, (int) m.uid, hidden); return; }
+        Notification full = blank(c, m).setContentTitle(from).setContentText(subject).setPublicVersion(hidden)
+                .setVisibility(Store.prefs(c).getBoolean("push-sperre", true) ? Notification.VISIBILITY_PRIVATE : Notification.VISIBILITY_SECRET)
+                .setStyle(new Notification.BigTextStyle().bigText(m.text.isEmpty() ? subject : subject + "\n" + m.text)).build();
+        try { nm.notify(tag, (int) m.uid, full); } catch (RuntimeException | StackOverflowError e) {
+            App.log(c, "Meldung mit Vorschau abgelehnt: " + e);
+            nm.notify(tag, (int) m.uid, blank(c, m).setContentTitle("Neue E-Mail").setContentText("iCloud Mail").build());
+        }
+    }
+
+    private static Notification.Builder blank(Context c, Preview m) {
         Intent open = new Intent(c, MainActivity.class).putExtra("dienst", 0).putExtra("uid", m.uid).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        Notification.Builder b = new Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_mail).setColor(0xFF0062CC).setAutoCancel(true)
+        return new Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_mail).setColor(0xFF0062CC).setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_EMAIL)
                 .setContentIntent(PendingIntent.getActivity(c, (int) m.uid, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
-        Notification hidden = b.setContentTitle("Neue E-Mail").setContentText("iCloud Mail").build();
-        if (m.from.isEmpty() && m.subject.isEmpty()) { nm.notify(tag, (int) m.uid, hidden); return; }
-        b.setContentTitle(from).setContentText(subject).setPublicVersion(hidden)
-                .setVisibility(Store.prefs(c).getBoolean("push-sperre", true) ? Notification.VISIBILITY_PRIVATE : Notification.VISIBILITY_SECRET)
-                .setStyle(new Notification.BigTextStyle().bigText(m.text.isEmpty() ? subject : subject + "\n" + m.text));
-        nm.notify(tag, (int) m.uid, b.build());
     }
 }

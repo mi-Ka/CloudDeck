@@ -20,7 +20,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
 import java.io.IOException;
 
-/** Zahl der ungelesenen Mails in der Statusleiste (still, getrennt von den Meldungen neuer Mails) und eine Pruefung alle 15 Minuten als Reserve. */
+/** Auf Wunsch die Zahl der ungelesenen Mails als stiller Dauerhinweis (sonst steht dort nur der Dienst) und eine Pruefung alle 15 Minuten als Reserve. */
 public class Unread extends JobService {
     static final int ID = 1;
     static final String CHANNEL = "mails";
@@ -43,7 +43,7 @@ public class Unread extends JobService {
         show(c, 0);
     }
 
-    static boolean counting(Context c) { return Store.prefs(c).getBoolean("zahl", true); }
+    static boolean counting(Context c) { return Store.prefs(c).getBoolean("zahl", false); }
     static int last(Context c) { return Store.prefs(c).getInt("ungelesen", 0); }
 
     static void show(Context c, int n) {
@@ -60,13 +60,13 @@ public class Unread extends JobService {
 
     static NotificationChannel channel(Context c) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
-        NotificationChannel ch = new NotificationChannel(CHANNEL, "Anzahl ungelesener E-Mails", NotificationManager.IMPORTANCE_LOW);
+        NotificationChannel ch = new NotificationChannel(CHANNEL, "Dauerhinweis", NotificationManager.IMPORTANCE_LOW);
         ch.setShowBadge(true);
         nm.createNotificationChannel(ch); // aendert nichts, was der Nutzer selbst eingestellt hat
         return nm.getNotificationChannel(CHANNEL);
     }
 
-    /** Die Zahl; laeuft der Push-Dienst, ist sie zugleich der Dauerhinweis, den Android dafuer verlangt. */
+    /** Die Zahl, falls gewuenscht; laeuft der Push-Dienst, ist sie zugleich der Dauerhinweis, den Android dafuer verlangt. */
     static Notification build(Context c) {
         channel(c);
         int n = counting(c) ? last(c) : 0;

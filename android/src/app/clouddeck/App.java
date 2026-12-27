@@ -70,7 +70,7 @@ public class App extends Application {
         String version = "?";
         try { version = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; } catch (android.content.pm.PackageManager.NameNotFoundException e) { /* gibt es immer */ }
         String all = "CloudDeck " + version + ", Android " + Build.VERSION.RELEASE + ", " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
-                + "Meldungen " + (Push.allowed(c) ? "erlaubt" : "BLOCKIERT") + ", Zahl " + (Push.hintShown(c) ? "erlaubt" : "BLOCKIERT") + ", Dienst " + (Push.active() ? "laeuft" : "AUS")
+                + "Meldungen " + (Push.allowed(c) ? "erlaubt" : "BLOCKIERT") + ", Dauerhinweis " + (Push.hintShown(c) ? "erlaubt" : "BLOCKIERT") + ", Dienst " + (Push.active() ? "laeuft" : "AUS")
                 + ", Akku " + (c.getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName()) ? "frei" : "BEGRENZT") + "\n\n"
                 + p.getString("protokoll", "") + "\n\n" + s;
         return all.replaceAll("[\\w.+-]+@[\\w.-]+", "(Adresse)");
