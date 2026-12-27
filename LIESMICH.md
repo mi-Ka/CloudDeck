@@ -29,7 +29,7 @@ iCloud als eigene App für Windows und Android. Kein Apple-Produkt.
   - Windows: Prüfung jede Minute, solange CloudDeck läuft.
 - **Zahl** unter Windows: am Taskleisten-Symbol, an der Wolke neben der Uhr und am Mail-Knopf. Prüfung jede Minute, solange CloudDeck läuft.
 - **Zahl** unter Android: ungelesene Mails am Mail-Knopf in der App. Unter „Mitteilungen“ lässt sie sich zusätzlich dauerhaft in der Statusleiste anzeigen.
-  Am App-Symbol zählen die gemeldeten neuen Mails; ob dort eine Zahl oder nur ein Punkt steht, hängt vom Hersteller ab.
+  Am App-Symbol stehen bei Samsung möglichst alle ungelesenen Mails, sonst zählen dort die sichtbaren Meldungen; ob dort eine Zahl oder nur ein Punkt steht, hängt vom Hersteller ab.
 
 ## Updates (Android)
 

@@ -28,7 +28,7 @@ import java.util.Set;
  * kennt der Server das nicht, wird jede Minute gefragt. Es ist kein fremder Dienst beteiligt.
  */
 public class Push extends Service {
-    private static final String CHANNEL = "eingang", TAG = "mail";
+    static final String CHANNEL = "eingang", TAG = "mail";
     private static final int MOST = 20;
     /** So oft wird spaetestens nachgesehen; oefter weckt Android ein ruhendes Geraet ohnehin nicht. Mobilfunk trennt stille Verbindungen unbemerkt. */
     private static final long REST = 9 * 60000L;
@@ -285,7 +285,8 @@ public class Push extends Service {
                 .putLong("push-geprueft", System.currentTimeMillis()).remove("push-fehler").apply();
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         Unread.show(c, news.open.size());
-        int told = 0;
+        int told = 0, number = Unread.badge(c, mails.size(), ids);
+        if (!mails.isEmpty()) mails.get(0).number = number; // die neueste steht vorn
         for (Preview m : mails) try { notify(c, nm, m, TAG); told++; } catch (RuntimeException | StackOverflowError e) { trouble(c, e); } // die uebrigen trotzdem melden
         App.log(c, "Geprueft: " + news.open.size() + " ungelesen, " + news.fresh.size() + " neu, " + told + " gemeldet" + (MainActivity.visible ? " (App offen)" : "") + ", bis " + news.last);
         // Anderswo gelesene oder geloeschte Mails: Meldung zuruecknehmen.
@@ -319,7 +320,7 @@ public class Push extends Service {
     private static Notification.Builder blank(Context c, Preview m) {
         Intent open = new Intent(c, MainActivity.class).putExtra("dienst", 0).putExtra("uid", m.uid).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         return new Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_mail).setColor(0xFF0062CC).setAutoCancel(true)
-                .setCategory(Notification.CATEGORY_EMAIL)
+                .setNumber(m.number).setCategory(Notification.CATEGORY_EMAIL)
                 .setContentIntent(PendingIntent.getActivity(c, (int) m.uid, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
     }
 }

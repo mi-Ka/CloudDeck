@@ -18,6 +18,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
+import android.service.notification.StatusBarNotification;
 import java.io.IOException;
 
 /** Auf Wunsch die Zahl der ungelesenen Mails als stiller Dauerhinweis (sonst steht dort nur der Dienst) und eine Pruefung alle 15 Minuten als Reserve. */
@@ -49,10 +50,40 @@ public class Unread extends JobService {
     static void show(Context c, int n) {
         Store.prefs(c).edit().putInt("ungelesen", n).apply();
         int now = counting(c) ? n : 0;
-        if (now == posted) return;
-        posted = now;
+        if (now != posted) {
+            posted = now;
+            NotificationManager nm = c.getSystemService(NotificationManager.class);
+            if (now == 0 && !Push.active()) nm.cancel(ID); else nm.notify(ID, build(c));
+        }
+        badge(c);
+    }
+
+    /** Am App-Symbol soll die Zahl aller ungelesenen Mails stehen. Android addiert dort die Zahlen der sichtbaren Meldungen: Eine traegt den Rest. */
+    static void badge(Context c) { badge(c, 0, null); }
+
+    /** coming: gleich folgende Meldungen; open: noch ungelesene (null: alle). Liefert die Zahl fuer die neueste der folgenden, die uebrigen tragen 1. */
+    static synchronized int badge(Context c, int coming, java.util.Set<Integer> open) {
+        int n = last(c);
+        Badge.set(c, n);
         NotificationManager nm = c.getSystemService(NotificationManager.class);
-        if (now == 0 && !Push.active()) nm.cancel(ID); else nm.notify(ID, build(c));
+        StatusBarNotification[] shown = nm.getActiveNotifications();
+        StatusBarNotification hint = null, newest = null;
+        int mails = coming;
+        for (StatusBarNotification s : shown) {
+            if (Push.TAG.equals(s.getTag())) { if (open != null && !open.contains(s.getId())) continue; mails++; if (newest == null || s.getId() > newest.getId()) newest = s; }
+            else if (s.getTag() == null && s.getId() == ID) hint = s;
+        }
+        for (StatusBarNotification s : shown) {
+            boolean mail = Push.TAG.equals(s.getTag()), isHint = hint != null && s.getId() == ID && s.getTag() == null;
+            if (!mail && !isHint || mail && open != null && !open.contains(s.getId())) continue;
+            int want = isHint ? Math.max(0, n - mails) : hint == null && coming == 0 && s.getId() == newest.getId() ? Math.max(1, n - mails + 1) : 1;
+            Notification old = s.getNotification();
+            if (old.number == want) continue;
+            old.number = want;
+            old.flags |= Notification.FLAG_ONLY_ALERT_ONCE; // still: nur die Zahl aendert sich
+            nm.notify(s.getTag(), s.getId(), old);
+        }
+        return hint == null ? Math.max(1, n - mails + 1) : 1;
     }
 
     /** Neu anzeigen, z. B. weil der Hinweis des Dienstes mit ihm verschwunden ist. */
@@ -74,7 +105,7 @@ public class Unread extends JobService {
         return new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(n == 0 ? Icon.createWithResource(c, R.drawable.ic_mail) : Icon.createWithBitmap(numberIcon(c, label(n))))
                 .setContentTitle(n == 0 ? "Wartet auf neue E-Mails" : n == 1 ? "1 ungelesene E-Mail" : n + " ungelesene E-Mails")
-                .setNumber(n).setBadgeIconType(Notification.BADGE_ICON_SMALL).setOnlyAlertOnce(true).setShowWhen(false)
+                .setNumber(last(c)).setBadgeIconType(Notification.BADGE_ICON_SMALL).setOnlyAlertOnce(true).setShowWhen(false)
                 .setColor(0xFF0062CC).setContentIntent(PendingIntent.getActivity(c, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
                 .build();
     }

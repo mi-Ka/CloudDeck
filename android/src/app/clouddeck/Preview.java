@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 final class Preview {
     static final String WHAT = "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.8000>)";
     long uid;
+    /** Beitrag zur Zahl am App-Symbol, siehe Unread.badge. */
+    int number = 1;
     String from = "", subject = "", text = "";
 
     private static String latin(byte[] b) { return new String(b, StandardCharsets.ISO_8859_1); }
