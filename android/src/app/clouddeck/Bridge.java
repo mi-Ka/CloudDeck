@@ -28,6 +28,8 @@ class Bridge {
     private volatile Net.Account account;
     private volatile Net net;
     private volatile boolean polling;
+    /** Mail, deren Benachrichtigung angetippt wurde. */
+    volatile long wanted;
 
     Bridge(MainActivity app) {
         this.app = app;
@@ -44,6 +46,8 @@ class Bridge {
 
     void forget() {
         Store.clear(app);
+        Push.stop(app);
+        Push.forget(app);
         use(null);
         app.showUnread(0);
     }
@@ -107,11 +111,16 @@ class Bridge {
                 try { test.imap("INBOX", "NOOP", null); } finally { test.close(); }
                 Store.save(app, neu);
                 use(neu);
+                Push.stop(app);
+                Push.forget(app);
                 app.askForNotifications();
+                app.runOnUiThread(app::startPush);
                 poll();
                 return true;
             }
             case "logout": forget(); return true;
+            case "wanted": { long uid = wanted; wanted = 0; return uid; }
+            case "push": return push(a);
             case "web": app.openOnWeb(a.getString("service")); return true;
             case "open": open(Uri.parse(a.getString("url"))); return true;
             case "save": save(a.getString("name"), a.optString("type"), bytes(a, "data")); return true;
@@ -138,6 +147,17 @@ class Bridge {
             }
         }
         throw new IllegalArgumentException("Unbekannter Befehl");
+    }
+
+    private JSONObject push(JSONObject a) throws JSONException {
+        android.content.SharedPreferences p = Store.prefs(app);
+        if (a.has("lock")) p.edit().putBoolean("push-sperre", a.getBoolean("lock")).apply();
+        if (a.has("on")) {
+            p.edit().putBoolean("push", a.getBoolean("on")).apply();
+            if (a.getBoolean("on")) { app.askForNotifications(); app.runOnUiThread(app::startPush); } else Push.stop(app);
+        }
+        if (a.has("battery")) app.runOnUiThread(app::askForBattery);
+        return new JSONObject().put("on", Push.wanted(app)).put("lock", p.getBoolean("push-sperre", true)).put("battery", app.unrestricted());
     }
 
     private void open(Uri uri) {

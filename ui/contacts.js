@@ -7,8 +7,8 @@ const ContactsView = {
     this.head = h('header', { class: 'tools' }); this.bulk = h('div', { class: 'bulk' });
     this.search = h('input', { type: 'search', placeholder: 'Alle Kontakte durchsuchen', 'aria-label': 'Kontakte durchsuchen', oninput: () => this.draw() });
     this.detail = h('section', { class: 'detail' });
-    app.replaceChildren(h('nav', { class: 'side', 'aria-label': 'Listen' }, h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), viewMenu(() => this.load())), this.side),
-      h('section', { class: 'list' }, this.head, h('div', { class: 'search' }, icon('search'), this.search), this.box, this.bulk), this.detail);
+    app.replaceChildren(h('nav', { class: 'side', 'aria-label': 'Listen' }, grip('side'), h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), viewMenu(() => this.load())), this.side),
+      h('section', { class: 'list' }, grip('list'), this.head, h('div', { class: 'search' }, icon('search'), this.search), this.box, this.bulk), this.detail);
     this.sel.clear(); this.picking = false;
     pane(1);
     await this.load();
@@ -56,7 +56,7 @@ const ContactsView = {
   row(c) {
     const on = this.sel.has(c.item.url), el = h('div', { role: 'option', 'aria-selected': String(on), tabindex: this.anchor === c || (!this.anchor && this.shown[0] === c) ? '0' : '-1', class: 'person' + (on ? ' on' : ''), 'data-url': c.item.url, onclick: e => this.click(c, e), oncontextmenu: e => { e.preventDefault(); this.context(c, e.clientX, e.clientY); } },
       h('i', { class: 'tick' }, icon('select')), avatar(c.name, c.photo), h('span', {}, this.nameOf(c)), c.org && c.org !== c.name ? h('small', {}, c.org) : null);
-    MailView.longPress.call({ context: (x, a, b) => this.context(x, a, b) }, el, c);
+    longPress(el, (x, y) => this.context(c, x, y));
     return el;
   },
   selected() { return this.all.filter(c => this.sel.has(c.item.url)); },

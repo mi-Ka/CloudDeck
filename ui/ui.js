@@ -1,5 +1,7 @@
 'use strict';
 const ICONS = {
+  star: 'M12 3l2.8 5.900 6.200.8-4.600 4.400 1.200 6.400L12 17.400 6.400 20.500l1.200-6.400L3 9.700l6.200-.8z', cart: 'M2 4h3l2.500 11h10.500l2.500-8H6M9 19.500h.01M16.500 19.500h.01', chat: 'M4 4h16v13h-9l-4 4v-4H4zM8 8.500h8M8 12.500h6', horn: 'M4 10v5h4l9 4V6l-9 4zM8 15l1.500 5.500h2.500L11 16.500M20 10v5', layers: 'M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5', sliders: 'M3 7h9M16 7h5M3 12h3M10 12h11M3 17h9M16 17h5M14 5v4M8 10v4M14 15v4',
+  bin: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M4 3l16 18', bullets: 'M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01', numbers: 'M10 6h11M10 12h11M10 18h11M3 4.500l1.500-1V9M3 14h3l-3 4h3', link: 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1', plain: 'M5 5h12M11 5l-2 10M4 20h9M15 14l6 6M21 14l-6 6', flagged: 'M5 21V4h13l-3 4 3 4H5',
   gift: 'M4 11h16v10H4zM3 7h18v4H3zM12 7v14M12 7c-6 0-6-5-3-5 2 0 3 3 3 5zM12 7c6 0 6-5 3-5-2 0-3 3-3 5z', phone: 'M5 3h4l2 5-2.5 2a12 12 0 0 0 5.5 5.500l2-2.5 5 2v4c0 1-1 2-2 2C11 21 3 13 3 5c0-1 1-2 2-2z', sort: 'M8 20V4M4 8l4-4 4 4M16 4v16M12 16l4 4 4-4', share: 'M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2', minus: 'M4 12h16',
   more: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12h.01M12 12h.01M16 12h.01', filter: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM7.5 9.5h9M9 12.5h6M10.5 15.5h3', select: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12l3 3 5-6',
   gear: 'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.600l2.1 2.100M16.3 16.300l2.1 2.100M5.6 18.400l2.1-2.100M16.3 7.700l2.1-2.1', sidebar: 'M3 5h18v14H3zM9 5v14', read: 'M3 10l9-6 9 6v10H3zM3 10l9 6 9-6',
@@ -31,6 +33,24 @@ function icon(name) {
   return s;
 }
 const iconButton = (name, label, onclick, extra = {}) => h('button', { type: 'button', class: 'ib', title: label, 'aria-label': label, onclick, ...extra }, icon(name));
+const Pref = {
+  get(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); }
+};
+// Spaltenbreiten: gelten fuer Mail, Kalender und Kontakte gemeinsam; die Grenzen stehen im Stylesheet.
+function columnWidths() { for (const k of ['side', 'list']) { const v = Pref.get('breite-' + k, 0); if (v) document.documentElement.style.setProperty('--w' + k, v + 'px'); else document.documentElement.style.removeProperty('--w' + k); } }
+columnWidths(); addEventListener('storage', columnWidths);
+function grip(k) {
+  let from = null;
+  const width = () => el.parentElement.getBoundingClientRect().width, draw = w => document.documentElement.style.setProperty('--w' + k, Math.round(w) + 'px');
+  const keep = () => { Pref.set('breite-' + k, Math.round(width())); columnWidths(); }, reset = () => { Pref.set('breite-' + k, null); columnWidths(); };
+  const el = h('div', { class: 'grip grip-' + k, role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': 'Spaltenbreite', title: 'Ziehen ändert die Breite, Doppelklick setzt sie zurück',
+    onpointerdown: e => { if (e.button) return; e.preventDefault(); el.setPointerCapture(e.pointerId); from = { x: e.clientX, w: width() }; },
+    onpointermove: e => { if (from) draw(from.w + e.clientX - from.x); },
+    onpointerup: e => { if (from && e.clientX !== from.x) keep(); from = null; }, onpointercancel: () => { from = null; columnWidths(); }, ondblclick: reset,
+    onkeydown: e => { const d = { ArrowLeft: -16, ArrowRight: 16 }[e.key]; if (d) { e.preventDefault(); draw(width() + d); keep(); } } });
+  return el;
+}
 let toastTimer;
 function toast(text, bad) {
   const t = document.getElementById('toast');
@@ -45,6 +65,13 @@ function fail(e) {
 const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { fail(e); } };
 // Touch-Geraete haben weder Rechtsklick noch Strg: dort gibt es "Auswaehlen" und langes Druecken.
 const touch = () => matchMedia('(pointer:coarse)').matches;
+function longPress(el, run) {
+  let timer, fired = false;
+  const stop = () => clearTimeout(timer);
+  el.addEventListener('touchstart', e => { fired = false; stop(); if (e.touches.length === 1) { const { clientX: x, clientY: y } = e.touches[0]; timer = setTimeout(() => { fired = true; if (!document.querySelector('.menu')) run(x, y); }, 600); } }, { passive: true });
+  el.addEventListener('touchmove', stop, { passive: true }); el.addEventListener('touchcancel', stop);
+  el.addEventListener('touchend', e => { stop(); if (fired) e.preventDefault(); });
+}
 // Tablet hochkant: Seitenleiste liegt ueber der Liste und schliesst nach der Wahl.
 const closeDrawer = () => { const on = document.body.classList.contains('showside'); document.body.classList.remove('showside'); return on; };
 addEventListener('pointerdown', e => { if (document.body.classList.contains('showside') && !e.target.closest('.side,.menu,dialog,.ib.back')) closeDrawer(); });
@@ -67,13 +94,14 @@ function dialog(title, body, buttons, onclose) {
 }
 // Kontextmenue an einer Bildschirmposition. items: {icon, text, run, danger} oder null als Trennlinie.
 function closeMenu() { const m = document.querySelector('.menu'); if (m) m.close(); return !!m; }
-function openMenu(x, y, items, title) {
-  closeMenu();
+// Eine Liste statt eines Eintrags wird zu einer Reihe von Symbolen; Beruehrungen in "keep" schliessen das Menue nicht.
+function openMenu(x, y, items, title, keep) {
+  closeMenu(); openMenu.at = [x, y];
   const before = document.activeElement;
   const list = items.filter((it, i, a) => it || (i && a[i - 1] && a.slice(i).some(Boolean)));
-  const m = h('div', { class: 'menu', role: 'menu', 'aria-label': title || 'Aktionen' }, title && h('b', {}, title), list.map(it => it
+  const m = h('div', { class: 'menu', role: 'menu', 'aria-label': title || 'Aktionen' }, title && h('b', {}, title), list.map(it => Array.isArray(it) ? h('div', { class: 'quick' }, it.map(q => h('button', { type: 'button', role: 'menuitem', title: q.text, 'aria-label': q.text, onclick: () => { m.close(); guard(q.run)(); } }, icon(q.icon)))) : it
     ? h('button', { type: 'button', role: 'menuitem', class: it.danger ? 'danger' : '', onclick: () => { m.close(); guard(it.run)(); } }, icon(it.icon), h('span', {}, it.text)) : h('hr', {})));
-  const outside = e => { if (!m.contains(e.target)) m.close(); }, stop = new AbortController(), on = { signal: stop.signal, capture: true };
+  const outside = e => { if (!m.contains(e.target) && !(keep && keep.contains(e.target))) m.close(); }, stop = new AbortController(), on = { signal: stop.signal, capture: true };
   m.close = () => { stop.abort(); m.remove(); if (before && before.isConnected) before.focus({ preventScroll: true }); };
   document.body.append(m);
   m.style.left = Math.max(6, Math.min(x, innerWidth - m.offsetWidth - 6)) + 'px';
@@ -138,9 +166,28 @@ const Setup = {
   },
   async signOut() {
     if (!await confirmDialog('App-Passwort entfernen?', 'Mail, Kalender und Kontakte werden auf diesem Gerät getrennt. Deine Daten in iCloud bleiben unverändert.', 'Entfernen')) return;
-    await Native.call('logout'); location.reload();
+    await Native.call('logout'); Pref.set('mail-vip', null); Pref.set('mail-absender', null); location.reload();
+  },
+  async settings() {
+    let push = await Native.call('push');
+    const change = args => guard(async e => { try { push = await Native.call('push', args(e.currentTarget)); } finally { draw(); } });
+    const toggle = (text, on, key) => h('label', { class: 'line' }, h('span', {}, text), h('input', { type: 'checkbox', class: 'switch', role: 'switch', checked: on, onchange: change(b => ({ [key]: b.checked })) }));
+    const box = h('div', { class: 'settings' });
+    const people = (key, title, hint, text) => {
+      const all = Pref.get(key, {}), list = Object.entries(all);
+      return [h('h3', {}, title), list.length ? list.map(([mail, v]) => h('div', { class: 'line' }, h('span', {}, text(mail, v)), iconButton('close', 'Entfernen: ' + mail, () => { delete all[mail]; Pref.set(key, all); draw(); if (active === MailView) MailView.sendersChanged(); }))) : h('p', { class: 'muted' }, hint)];
+    };
+    const draw = () => box.replaceChildren(...[
+      h('h3', {}, 'Konto'), h('div', { class: 'line' }, h('span', {}, this.account.mail), h('button', { type: 'button', class: 'link danger', onclick: () => this.signOut() }, 'Konto trennen …')),
+      h('h3', {}, 'Mitteilungen'), toggle('Neue E-Mails mit Vorschau melden', push.on, 'on'), push.on && push.lock !== undefined ? toggle('Auch auf dem Sperrbildschirm', push.lock, 'lock') : [],
+      push.on && push.battery === false ? h('div', { class: 'line' }, h('span', {}, 'Meldungen können sich verspäten, weil Android den Akkuverbrauch begrenzt.'), h('button', { type: 'button', class: 'link', onclick: change(() => ({ battery: true })) }, 'Aufheben')) : [],
+      people('mail-vip', 'VIP', 'Noch niemand. Rechtsklick oder langes Drücken auf eine Mail fügt den Absender hinzu.', (mail, name) => name && name !== mail ? `${name} (${mail})` : mail),
+      people('mail-absender', 'Eigene Zuordnung zu Kategorien', 'Noch keine. Rechtsklick oder langes Drücken auf eine Mail, dann „Absender kategorisieren“.', (mail, cat) => `${mail}: ${CATS[cat][1]}`),
+      h('h3', {}, 'Ansicht'), h('div', { class: 'line' }, h('span', {}, 'Spaltenbreiten'), h('button', { type: 'button', class: 'link', onclick: () => { Pref.set('breite-side', null); Pref.set('breite-list', null); columnWidths(); toast('Spaltenbreiten zurückgesetzt'); } }, 'Zurücksetzen')),
+      h('p', { class: 'muted' }, 'VIP, Kategorien und Breiten gelten nur auf diesem Gerät.')].flat(Infinity));
+    draw(); dialog('Einstellungen', box, [{ text: 'Fertig', kind: 'primary' }]);
   }
 };
-const viewMenu = reload => iconButton('gear', 'Einstellungen', e => menuBelow(e.currentTarget, [{ icon: 'refresh', text: 'Aktualisieren', run: reload },
-  { icon: 'web', text: 'Auf iCloud.com öffnen', run: () => Native.call('web', { service: location.hash.slice(1) || 'mail' }) }, null, { icon: 'user', text: 'Konto trennen …', run: () => Setup.signOut() }]));
+const viewMenu = (reload, more = () => []) => iconButton('gear', 'Menü', e => menuBelow(e.currentTarget, [{ icon: 'refresh', text: 'Aktualisieren', run: reload },
+  { icon: 'sliders', text: 'Einstellungen', run: () => Setup.settings() }, null, ...more(), null, { icon: 'web', text: 'Auf iCloud.com öffnen', run: () => Native.call('web', { service: location.hash.slice(1) || 'mail' }) }]));
 const sideToggle = extra => iconButton('sidebar', 'Seitenleiste ein- oder ausblenden', () => document.body.classList.toggle(matchMedia('(max-width:1000px)').matches ? 'showside' : 'noside'), { class: 'ib ' + extra });

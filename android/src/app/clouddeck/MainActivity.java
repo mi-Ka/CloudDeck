@@ -14,6 +14,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -103,6 +104,7 @@ public class MainActivity extends Activity {
             Store.prefs(this).edit().putBoolean("updates-gefragt", true).apply();
             offerUpdates();
         }
+        if (state == null) bridge.wanted = getIntent().getLongExtra("uid", 0);
         open(getIntent().getIntExtra("dienst", Store.prefs(this).getInt("dienst", 0)));
     }
 
@@ -245,6 +247,23 @@ public class MainActivity extends Activity {
 
     void askForNotifications() {
         if (Build.VERSION.SDK_INT >= 33) runOnUiThread(() -> requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2));
+    }
+
+    boolean unrestricted() { return getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()); }
+
+    void startPush() {
+        if (!visible || !Push.wanted(this) || Store.load(this) == null) return;
+        Push.start(this);
+        if (unrestricted() || Store.prefs(this).getBoolean("akku-gefragt", false)) return;
+        Store.prefs(this).edit().putBoolean("akku-gefragt", true).apply();
+        new AlertDialog.Builder(this).setTitle("Neue E-Mails sofort melden")
+                .setMessage("Damit Meldungen auch bei ausgeschaltetem Bildschirm ankommen, erlaube CloudDeck auf der nächsten Seite, im Hintergrund zu laufen. Das verbraucht etwas mehr Akku. Abschalten kannst du es im Zahnrad unter „Einstellungen“.")
+                .setNegativeButton("Später", null).setPositiveButton("Weiter", (d, w) -> askForBattery()).show();
+    }
+
+    void askForBattery() {
+        try { startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))); }
+        catch (ActivityNotFoundException e) { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
     }
 
     private static boolean isApple(Uri uri) {
@@ -394,7 +413,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent.hasExtra("uid")) bridge.wanted = intent.getLongExtra("uid", 0);
+        boolean loaded = localLoaded;
         if (intent.hasExtra("dienst")) open(intent.getIntExtra("dienst", 0));
+        if (loaded && intent.hasExtra("uid")) local.evaluateJavascript("window.__openMail&&__openMail()", null);
     }
 
     @Override
@@ -402,12 +424,14 @@ public class MainActivity extends Activity {
         super.onResume();
         visible = true;
         timer.post(tick);
+        startPush();
     }
 
     @Override
     protected void onPause() {
         visible = false;
         timer.removeCallbacks(tick);
+        Push.poke(); // inzwischen Gelesenes abgleichen
         CookieManager.getInstance().flush();
         super.onPause();
     }

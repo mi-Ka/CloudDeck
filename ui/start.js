@@ -11,6 +11,8 @@ const start = guard(async () => {
   document.body.className = 'view-' + name;
   await active.show(document.getElementById('app'));
 });
+// Benachrichtigung angetippt, waehrend die Oberflaeche schon laeuft.
+window.__openMail = guard(async () => { if (active === MailView && MailView.ready) await MailView.openWanted(); });
 // Zurueck-Taste auf Android: true = hier behandelt.
 window.__back = () => {
   if (closeMenu()) return true;

@@ -16,10 +16,15 @@ iCloud als eigene App für Windows und Android. Kein Apple-Produkt.
 
 **Android (ab Version 10):** `CloudDeck.apk` aufs Handy kopieren, antippen, Installation aus dieser Quelle erlauben, Benachrichtigungen erlauben.
 
-## Zahl der neuen Mails
+## Neue Mails
 
-- Windows: am Taskleisten-Symbol, an der Wolke neben der Uhr und am Mail-Knopf. Prüfung jede Minute, solange CloudDeck läuft.
-- Android: in der Statusleiste und am Mail-Knopf. Geöffnet jede Minute, im Hintergrund frühestens alle 15 Minuten (Vorgabe von Android).
+- **Meldung mit Absender, Betreff und Textanfang:** ein- und ausschalten unter Zahnrad > „Einstellungen“ > „Mitteilungen“. Antippen öffnet die Mail.
+  - Android: CloudDeck hält eine Verbindung zu Apples Mailserver offen und meldet neue Mails meist sofort, sonst etwa jede Minute.
+    Android verlangt dafür einen dauerhaften Hinweis in der Statusleiste; dort steht die Zahl der ungelesenen Mails.
+    Beim ersten Öffnen „im Hintergrund laufen“ erlauben, sonst kommen Meldungen bei ausgeschaltetem Bildschirm später.
+  - Windows: Prüfung jede Minute, solange CloudDeck läuft.
+- **Zahl** unter Windows: am Taskleisten-Symbol, an der Wolke neben der Uhr und am Mail-Knopf. Prüfung jede Minute, solange CloudDeck läuft.
+- **Zahl** unter Android: in der Statusleiste und am Mail-Knopf. Sind die Meldungen ausgeschaltet, im Hintergrund frühestens alle 15 Minuten aktuell.
   Ob auch am App-Symbol eine Zahl oder nur ein Punkt steht, hängt vom Hersteller ab.
 
 ## Updates (Android)
@@ -35,17 +40,25 @@ als `CloudDeck-<versionCode>.apk` an ein neues GitHub-Release hängen.
 
 - **Mehrere auswählen:** Windows mit `Strg` oder `Umschalt` und Klick, `Strg+A` für alle geladenen. Handy und Tablet über „Auswählen“.
 - **Menü:** Rechtsklick, auf Handy und Tablet lange drücken.
+- **Wischen (Handy und Tablet):** nach links für „Löschen“, „Markieren“ und „Mehr“, nach rechts für „Gelesen“ oder „Ungelesen“.
+  Ganz durchziehen löscht oder markiert sofort. Lange drücken zeigt eine Vorschau der Mail mit Menü.
 - **Verschieben:** Mails mit der Maus auf einen Ordner ziehen oder „Bewegen“ wählen. Einzelne Termine lassen sich auf einen anderen Tag oder eine andere Uhrzeit ziehen.
 - **Tasten in der Mail-Liste:** Pfeile blättern, `Entf` bewegt in den Papierkorb, `Esc` hebt die Auswahl auf.
 - **Neuer Termin:** Doppelklick in den Kalender, auf Handy und Tablet `+`.
+- **Kategorien, VIP, Markiert:** links unter dem Eingang. Rechtsklick oder langes Drücken auf eine Mail macht den Absender zum VIP
+  oder ordnet ihn fest einer Kategorie zu. „Markiert“ zeigt Mails aus allen Ordnern außer Spam und Papierkorb.
+- **Zahnrad:** Aktualisieren, Einstellungen, Kategorien ausblenden, Papierkorb und Spam leeren.
+- **Spaltenbreite:** am Rand der Spalte ziehen; Doppelklick stellt die alte Breite wieder her.
+- **Entwürfe:** werden beim Schreiben automatisch unter „Entwürfe“ gesichert (mit Anhängen über 3 MB nur beim Schließen).
 - **Ordner und Kontaktlisten:** `+` neben der Überschrift; Umbenennen von Ordnern per Rechtsklick.
 
 ## Grenzen
 
-- E-Mails werden als reiner Text verfasst; Entwürfe werden nicht gespeichert.
+- Apple gibt Kategorien und VIP-Liste nicht an andere Apps weiter. CloudDeck sortiert deshalb nach eigenen Regeln;
+  das Ergebnis kann von iCloud.com abweichen. VIP und Zuordnungen gelten nur auf dem jeweiligen Gerät.
 - Bei Serienterminen lassen sich Zeiten, bei Terminen mit Teilnehmern alle Angaben nur auf iCloud.com ändern
   (Zahnrad > „Auf iCloud.com öffnen“).
-- Nur auf iCloud.com: Mail-Kategorien (Primär, Transaktionen …), VIP, Erinnerung, Mail-Regeln, Einladungen im Kalender, Kontaktfotos ändern.
+- Nur auf iCloud.com: Erinnerung, Mail-Regeln, Einladungen im Kalender, Kontaktfotos ändern.
 - Auf iCloud.com bestimmt weiterhin Apple, wann eine neue Anmeldung nötig ist.
 
 ## Sicherheit

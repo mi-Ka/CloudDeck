@@ -148,23 +148,31 @@ const Mime = {
     return chunks.map(c => `=?UTF-8?B?${b64utf8(c)}?=`).join('\r\n ');
   },
   formatAddress: a => !a.name ? a.mail : (/^[\x20-\x7e]*$/.test(a.name) ? `"${a.name.replace(/["\\]/g, '\\$&')}"` : Mime.encodeWord(a.name)) + ` <${a.mail}>`,
-  build({ from, to, cc, subject, text, files, inReplyTo, references }) {
+  build({ from, to, cc, bcc = [], subject, text, html = null, files, inReplyTo, references, id = crypto.randomUUID() }) {
     const wrap = b => (b.match(/.{1,76}/g) || ['']).join('\r\n');
     const d = new Date(), p = n => String(n).padStart(2, '0'), off = -d.getTimezoneOffset();
     const date = `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]}, ${d.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]} ${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())} ${off < 0 ? '-' : '+'}${p(Math.floor(Math.abs(off) / 60))}${p(Math.abs(off) % 60)}`;
     const list = a => a.map(Mime.formatAddress).join(',\r\n ');
     const clean = s => s.replace(/[\r\n]+/g, ' ');
-    const h = [`Date: ${date}`, `Message-ID: <${crypto.randomUUID()}@${from.mail.split('@')[1]}>`, `From: ${Mime.formatAddress(from)}`];
+    const h = [`Date: ${date}`, `Message-ID: <${id}@${from.mail.split('@')[1]}>`, `From: ${Mime.formatAddress(from)}`];
     if (to.length) h.push(`To: ${list(to)}`);
     if (cc.length) h.push(`Cc: ${list(cc)}`);
+    if (bcc.length) h.push(`Bcc: ${list(bcc)}`); // nur in Entwuerfen
     h.push(`Subject: ${Mime.encodeWord(clean(subject))}`);
     if (inReplyTo) h.push(`In-Reply-To: ${clean(inReplyTo)}`, `References: ${clean(references || inReplyTo).split(/\s+/).slice(-20).join('\r\n ')}`);
     h.push('MIME-Version: 1.0');
-    const textPart = `Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrap(b64utf8(text.replace(/\r?\n/g, '\r\n')))}\r\n`;
+    const multi = (type, list) => { const mark = 'cd-' + crypto.randomUUID(); return `Content-Type: multipart/${type}; boundary="${mark}"\r\n\r\n` + list.map(x => `--${mark}\r\n${x}`).join('') + `--${mark}--\r\n`; };
+    const textual = (type, s) => `Content-Type: text/${type}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrap(b64utf8(s.replace(/\r?\n/g, '\r\n')))}\r\n`;
+    let textPart = textual('plain', text);
+    if (html !== null) {
+      // Eingebettete Bilder als eigene Teile: viele Mailprogramme zeigen data:-Adressen nicht an.
+      const inline = [], body = html.replace(/src="data:(image\/[\w.+-]+);base64,([^"]+)"/g, (_, type, data) => { const cid = crypto.randomUUID() + '@clouddeck'; inline.push(`Content-Type: ${type}\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <${cid}>\r\nContent-Disposition: inline\r\n\r\n${wrap(data)}\r\n`); return `src="cid:${cid}"`; });
+      const page = textual('html', `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>${body}</body></html>`);
+      textPart = multi('alternative', [textPart, inline.length ? multi('related', [page, ...inline]) : page]);
+    }
     if (!files.length) return h.join('\r\n') + '\r\n' + textPart;
-    const mark = 'cd-' + crypto.randomUUID();
     const parts = files.map(f => `Content-Type: ${/^[\w.+-]+\/[\w.+-]+$/.test(f.type) ? f.type : 'application/octet-stream'}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}\r\n\r\n${wrap(btoa(f.bin))}\r\n`);
-    return h.join('\r\n') + `\r\nContent-Type: multipart/mixed; boundary="${mark}"\r\n\r\n` + [textPart, ...parts].map(x => `--${mark}\r\n${x}`).join('') + `--${mark}--\r\n`;
+    return h.join('\r\n') + '\r\n' + multi('mixed', [textPart, ...parts]);
   }
 };
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -242,14 +250,38 @@ const Imap = {
   }),
   utf7enc: s => s.replace(/[^\x20-\x7e]+|&/g, m => m === '&' ? '&-' : '&' + btoa([...Array(m.length).keys()].map(i => String.fromCharCode(m.charCodeAt(i) >> 8, m.charCodeAt(i) & 255)).join('')).replace(/=+$/, '').replace(/\//g, ',') + '-'),
   quote: s => '"' + s.replace(/["\\]/g, '\\$&') + '"',
+  // Sammelansicht "Markiert" ueber mehrere Ordner: die Nummer enthaelt den Ordner (Platz * 1e10 + UID).
+  ALL: '\0markiert', sources: [], boxes: [''],
+  place(raw) { let i = this.boxes.indexOf(raw); if (i < 0) i = this.boxes.push(raw) - 1; return i * 1e10; },
+  split(folder, uids) {
+    if (folder !== this.ALL) return [[folder, uids, 0]];
+    const by = new Map();
+    for (const u of uids) { const i = Math.floor(u / 1e10); if (!by.has(i)) by.set(i, []); by.get(i).push(u % 1e10); }
+    return [...by].map(([i, list]) => [this.boxes[i], list, i * 1e10]);
+  },
+  day: o => new Date(String(o.INTERNALDATE).trim().replace(/^(\d+)-(\w+)-/, '$1 $2 ')),
+  async flagged(text, filter) {
+    const all = [];
+    for (const raw of this.sources) {
+      const uids = await this.search(raw, text, 'FLAGGED' + (filter === 'UNSEEN' ? ' UNSEEN' : ''));
+      for (const o of await this.fetch(raw, uids, 'INTERNALDATE')) all.push([this.place(raw) + +o.UID, +this.day(o) || 0]);
+    }
+    return all.sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  },
+  async countFlagged() { let n = 0; for (const raw of this.sources) n += (await this.search(raw, '', 'FLAGGED')).length; return n; },
   // filter: '', 'UNSEEN' oder 'FLAGGED'
   async search(folder, text, filter = '') {
+    if (folder === this.ALL) return this.flagged(text, filter);
     const cmd = 'UNDELETED' + (filter && ' ' + filter);
     const lines = text ? await this.run(folder, `UID SEARCH CHARSET UTF-8 ${cmd} TEXT`, utf8Bin(text)) : await this.run(folder, 'UID SEARCH ' + cmd);
     return lines.filter(l => /^\* SEARCH/i.test(l)).flatMap(l => l.slice(8).trim().split(/\s+/)).filter(Boolean).map(Number).sort((a, b) => b - a);
   },
   async fetch(folder, uids, what) {
-    if (!uids.length) return [];
+    const out = [];
+    for (const [raw, list, base] of this.split(folder, uids)) await this.parts(list, async u => { for (const o of await this.fetchPart(raw, u, what)) out.push({ ...o, UID: +o.UID + base }); });
+    return out;
+  },
+  async fetchPart(folder, uids, what) {
     return (await this.run(folder, `UID FETCH ${uids.join(',')} (UID FLAGS ${what})`)).filter(l => /^\* \d+ FETCH /i.test(l)).map(l => {
       const t = this.tokens(l.replace(/^\* \d+ FETCH /i, ''))[0], o = {};
       for (let i = 0; i + 1 < t.length; i += 2) o[String(t[i]).toUpperCase()] = t[i + 1];
@@ -265,9 +297,13 @@ const Imap = {
       const flags = o.FLAGS.map(f => f.toLowerCase());
       return { uid: +o.UID, seen: flags.includes('\\seen'), flagged: flags.includes('\\flagged'), answered: flags.includes('\\answered'),
         from: Mime.addresses(m.headers.from), to: Mime.addresses(m.headers.to), subject: Mime.words(m.headers.subject),
-        date: isNaN(date) ? new Date(String(o.INTERNALDATE).trim().replace(/-/g, ' ')) : date,
+        date: isNaN(date) ? this.day(o) : date,
         attach: /multipart\/mixed/i.test(m.headers['content-type'] || ''), preview: plain.replace(/[\s\u00ad\u034f\u200b-\u200f\ufeff]+/g, ' ').trim().slice(0, 160) };
-    }).sort((a, b) => b.uid - a.uid);
+    }).sort((a, b) => uids.indexOf(a.uid) - uids.indexOf(b.uid));
+  },
+  // Kopfzeilen, an denen sich Rundschreiben und automatische Mails erkennen lassen.
+  async kinds(folder, uids) {
+    return (await this.fetch(folder, uids, 'BODY.PEEK[HEADER.FIELDS (FROM SUBJECT LIST-UNSUBSCRIBE LIST-ID PRECEDENCE)]')).map(o => ({ uid: +o.UID, headers: Mime.headers(o[Object.keys(o).find(k => k.startsWith('BODY[HEADER'))] || '') }));
   },
   async message(folder, uid) {
     const o = (await this.fetch(folder, [uid], 'BODY.PEEK[]'))[0];
@@ -282,8 +318,8 @@ const Imap = {
   rename: (from, to) => Imap.run('', `RENAME ${Imap.quote(from)} ${Imap.quote(to)}`),
   // Lange Listen aufteilen: Server begrenzen die Laenge einer Befehlszeile.
   async parts(uids, fn) { for (let i = 0; i < uids.length; i += 200) await fn(uids.slice(i, i + 200)); },
-  flag: (folder, uids, flag, on) => Imap.parts(uids, u => Imap.run(folder, `UID STORE ${u.join(',')} ${on ? '+' : '-'}FLAGS.SILENT (${flag})`)),
-  move: (folder, uids, target) => Imap.parts(uids, u => Imap.movePart(folder, u, target)),
+  async flag(folder, uids, flag, on) { for (const [raw, list] of this.split(folder, uids)) await this.parts(list, u => this.run(raw, `UID STORE ${u.join(',')} ${on ? '+' : '-'}FLAGS.SILENT (${flag})`)); },
+  async move(folder, uids, target) { for (const [raw, list] of this.split(folder, uids)) if (raw !== target) await this.parts(list, u => this.movePart(raw, u, target)); },
   async movePart(folder, uids, target) {
     const quoted = this.quote(target);
     try { await this.run(folder, `UID MOVE ${uids.join(',')} ${quoted}`); } catch (e) {
@@ -297,7 +333,9 @@ const Imap = {
     // Nur genau diese Nachrichten entfernen; ohne UIDPLUS bleiben sie markiert und werden ausgeblendet.
     try { await this.parts(uids, u => this.run(folder, `UID EXPUNGE ${u.join(',')}`)); } catch (e) { console.warn(e.message); }
   },
-  append: (folder, flags, bin) => Imap.run('', `APPEND "${folder.replace(/["\\]/g, '\\$&')}" (${flags})`, bin)
+  // Liefert die Nummer der abgelegten Nachricht, falls der Server sie nennt, sonst 0.
+  async append(folder, flags, bin) { const m = (await this.run('', `APPEND ${this.quote(folder)} (${flags})`, bin)).join('\n').match(/\[APPENDUID \d+ (\d+)\]/i); return m ? +m[1] : 0; },
+  async byId(folder, id) { return (await this.run(folder, `UID SEARCH HEADER Message-ID ${this.quote(id)}`)).filter(l => /^\* SEARCH/i.test(l)).flatMap(l => l.slice(8).trim().split(/\s+/)).filter(Boolean).map(Number).pop() || 0; }
 };
 
 // ---------- CalDAV / CardDAV ----------

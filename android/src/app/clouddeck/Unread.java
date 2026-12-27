@@ -22,7 +22,8 @@ import java.io.IOException;
 
 /** Prueft im Hintergrund auf neue Mails und zeigt die Zahl in der Statusleiste und am App-Symbol. */
 public class Unread extends JobService {
-    private static final int ID = 1;
+    static final int ID = 1;
+    static volatile int last;
     private static final String CHANNEL = "mails";
     private volatile boolean stopped;
 
@@ -42,18 +43,24 @@ public class Unread extends JobService {
     }
 
     static void show(Context c, int n) {
+        last = n;
         NotificationManager nm = c.getSystemService(NotificationManager.class);
-        if (n == 0) { nm.cancel(ID); return; }
-        NotificationChannel ch = new NotificationChannel(CHANNEL, "Neue E-Mails", NotificationManager.IMPORTANCE_LOW);
+        if (n == 0 && !Push.active()) nm.cancel(ID); else nm.notify(ID, build(c, n));
+    }
+
+    /** Die Zahl; laeuft Push, ist sie zugleich der von Android verlangte Dauerhinweis. */
+    static Notification build(Context c, int n) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        NotificationChannel ch = new NotificationChannel(CHANNEL, "Anzahl ungelesener E-Mails", NotificationManager.IMPORTANCE_LOW);
         ch.setShowBadge(true);
         nm.createNotificationChannel(ch);
         Intent open = new Intent(c, MainActivity.class).putExtra("dienst", 0).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        nm.notify(ID, new Notification.Builder(c, CHANNEL)
-                .setSmallIcon(Icon.createWithBitmap(numberIcon(c, label(n))))
-                .setContentTitle(n == 1 ? "1 neue E-Mail" : n + " neue E-Mails").setContentText("iCloud Mail")
+        return new Notification.Builder(c, CHANNEL)
+                .setSmallIcon(n == 0 ? Icon.createWithResource(c, R.drawable.ic_mail) : Icon.createWithBitmap(numberIcon(c, label(n))))
+                .setContentTitle(n == 0 ? "Keine neuen E-Mails" : n == 1 ? "1 neue E-Mail" : n + " neue E-Mails").setContentText("iCloud Mail").setOngoing(Push.active())
                 .setNumber(n).setBadgeIconType(Notification.BADGE_ICON_SMALL).setOnlyAlertOnce(true).setShowWhen(false)
                 .setColor(0xFF0062CC).setContentIntent(PendingIntent.getActivity(c, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
-                .build());
+                .build();
     }
 
     /** Statusleisten-Symbole sind einfarbig: Die Zahl selbst ist das Symbol. */
@@ -78,12 +85,14 @@ public class Unread extends JobService {
         stopped = false;
         Net.Account a = Store.load(this);
         if (a == null) return false;
+        if (Push.active()) { Push.poke(); return false; }
+        Push.start(this);
         new Thread(() -> {
             Net net = new Net(a);
             boolean retry = false;
             try {
-                int n = net.unseen();
-                if (!stopped) show(this, n);
+                if (Push.wanted(this)) Push.check(this, net);
+                else { int n = net.unseen(); if (!stopped) show(this, n); }
             } catch (Net.LoginException e) {
                 // Passwort widerrufen: nicht weiter versuchen, die App fragt beim Oeffnen neu.
             } catch (IOException e) {

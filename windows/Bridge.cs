@@ -33,6 +33,10 @@ namespace CloudDeck
         public Action<int> UnreadChanged = delegate { };
         public Action<CoreWebView2> AccountChanged = delegate { };
         public Action<string> OpenWeb = delegate { };
+        public Action<List<Preview>, int> Arrived = delegate { };
+        public long Wanted; // Mail, deren Meldung angeklickt wurde
+        long last = -1, validity;
+        string Quiet { get { return Path.Combine(dir, "meldungen-aus"); } }
 
         public Bridge(string dir, Form owner)
         {
@@ -43,7 +47,7 @@ namespace CloudDeck
         void Use(Account a)
         {
             if (net != null) { Net old = net; Task.Run(delegate { old.Close(); }); }
-            account = a;
+            account = a; last = -1;
             net = a == null ? null : new Net(a);
         }
 
@@ -59,7 +63,24 @@ namespace CloudDeck
             if (net == null || polling) return;
             polling = true;
             Net n = net;
-            try { int c = await Task.Run(delegate { return n.Unseen(); }); if (n == net) UnreadChanged(c); }
+            try
+            {
+                List<long> ids = await Task.Run(delegate { return n.UnseenIds(); });
+                if (n != net) return;
+                UnreadChanged(ids.Count);
+                // Beim ersten Mal (oder wenn Apple die Nummern neu vergibt) nur merken, nicht alles Alte melden.
+                if (last < 0 || validity != n.Validity) { validity = n.Validity; last = Math.Max(n.UidNext - 1, ids.DefaultIfEmpty(0).Max()); return; }
+                List<long> fresh = ids.Where(delegate(long u) { return u > last; }).OrderByDescending(delegate(long u) { return u; }).ToList();
+                if (fresh.Count == 0) return;
+                if (!File.Exists(Quiet))
+                {
+                    string cmd = "UID FETCH " + string.Join(",", fresh.Take(3)) + " " + Preview.What;
+                    List<Preview> mails = await Task.Run(delegate { return Preview.Parse(n.Imap("INBOX", cmd, null)); });
+                    if (n != net) return;
+                    if (mails.Count > 0) Arrived(mails.OrderByDescending(delegate(Preview p) { return p.Uid; }).ToList(), fresh.Count);
+                }
+                last = fresh[0];
+            }
             catch (Exception ex) { Debug.WriteLine(ex.Message); } // offline: letzte Zahl stehen lassen
             finally { polling = false; }
         }
@@ -102,6 +123,10 @@ namespace CloudDeck
                     await Task.Run(delegate { Net test = new Net(neu); try { test.Imap("INBOX", "NOOP", null); } finally { test.Close(); } });
                     neu.Save(dir); Use(neu); AccountChanged(core); Poll();
                     return true;
+                case "wanted": long uid = Wanted; Wanted = 0; return uid;
+                case "push":
+                    if (a.ContainsKey("on")) { if ((bool)a["on"]) File.Delete(Quiet); else File.WriteAllText(Quiet, ""); }
+                    return new { on = !File.Exists(Quiet) };
                 case "logout": Forget(); AccountChanged(core); return true;
                 case "web": OpenWeb((string)a["service"]); return true;
                 case "open": Hosts.OpenExternally((string)a["url"]); return true;

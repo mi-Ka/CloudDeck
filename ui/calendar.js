@@ -34,7 +34,7 @@ const CalendarView = {
       if (e.target.checked) this.hidden.delete(c.url); else this.hidden.add(c.url);
       localStorage.setItem('kalender-aus', JSON.stringify([...this.hidden])); this.draw();
     } }), c.gift && icon('gift'), h('span', {}, c.name));
-    this.side.replaceChildren(h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), viewMenu(() => { this.births = null; return this.show(document.getElementById('app')); })),
+    this.side.replaceChildren(grip('side'), h('header', {}, sideToggle('desk'), h('i', { class: 'gap' }), viewMenu(() => { this.births = null; return this.show(document.getElementById('app')); })),
       h('div', { class: 'rows' }, h('div', { class: 'section' }, h('h2', {}, 'Kalender')), this.cals.map(item), this.births && this.births.length ? [h('h3', { class: 'sub' }, 'Aus Kontakten'), item(BDAY)] : null));
   },
   step(n) { const c = this.cursor, d = { day: 1, week: 7 }[this.mode]; this.cursor = d ? new Date(c.getFullYear(), c.getMonth(), c.getDate() + d * n) : new Date(c.getFullYear(), c.getMonth() + n, 1); return this.load(); },

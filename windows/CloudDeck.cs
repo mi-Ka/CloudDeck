@@ -209,6 +209,7 @@ namespace CloudDeck
         Task<CoreWebView2Environment> environment;
         Service current;
         bool quitting, hintShown;
+        long tipMail;
 
         static readonly int TaskbarButtonCreated = Native.RegisterWindowMessage("TaskbarButtonCreated");
         string StateFile { get { return Path.Combine(dataDir, "fenster.txt"); } }
@@ -217,7 +218,11 @@ namespace CloudDeck
         {
             this.dataDir = dataDir;
             this.showMessage = showMessage;
-            bridge = new Bridge(dataDir, this) { UnreadChanged = ShowUnread, AccountChanged = ReloadLocalViews, OpenWeb = OpenOnWeb };
+            bridge = new Bridge(dataDir, this) { UnreadChanged = ShowUnread, AccountChanged = ReloadLocalViews, OpenWeb = OpenOnWeb, Arrived = Announce };
+#if TEST
+            poll.Interval = 2000;
+#endif
+            tray.BalloonTipClicked += delegate { long uid = tipMail; tipMail = 0; if (uid != 0) OpenMail(uid); else ShowWindow(); };
             poll.Tick += delegate { bridge.Poll(); };
             Theme.Read();
             Text = "CloudDeck";
@@ -323,6 +328,34 @@ namespace CloudDeck
             mail.Button.Invalidate();
             badge.ShowInTray(tray, Icon, n);
             badge.ShowOnTaskbar(Handle, n);
+        }
+
+        void Announce(List<Preview> mails, int count)
+        {
+            // Wer die Mail-Liste gerade vor sich hat, sieht neue Mails dort.
+            if (Form.ActiveForm == this && current != null && current.App == "mail") return;
+            Preview m = mails[0];
+            string title = count == 1 ? (m.From.Length == 0 ? "Neue E-Mail" : m.From) : count + " neue E-Mails", text = m.Subject.Length == 0 ? "Kein Betreff" : m.Subject;
+            if (count == 1) text += m.Text.Length == 0 ? "" : "\n" + m.Text;
+            else text = string.Join("\n", mails.ConvertAll(delegate(Preview p) { return Preview.Cut(p.From + ": " + p.Subject, 78); }));
+            tipMail = m.Uid;
+#if TEST
+            File.AppendAllText(Path.Combine(dataDir, "meldung.log"), title + "|" + text + "\n");
+            OpenMail(m.Uid);
+#else
+            tray.ShowBalloonTip(8000, Preview.Cut(title, 60), Preview.Cut(text, 250), ToolTipIcon.None);
+#endif
+        }
+
+        void OpenMail(long uid)
+        {
+            Service mail = services.Find(delegate(Service x) { return x.App == "mail"; });
+            bridge.Wanted = uid;
+            ShowWindow();
+            Select(mail);
+            if (mail.View == null || mail.View.CoreWebView2 == null) return; // fragt nach dem Laden selbst
+            if (Local.Is(mail.View.CoreWebView2.Source)) mail.View.CoreWebView2.ExecuteScriptAsync("window.__openMail&&__openMail()");
+            else mail.View.CoreWebView2.Navigate(mail.Url);
         }
 
         void ReloadLocalViews(CoreWebView2 except)
@@ -504,7 +537,7 @@ namespace CloudDeck
                 Hide();
                 if (!hintShown)
                 {
-                    hintShown = true;
+                    hintShown = true; tipMail = 0;
                     tray.ShowBalloonTip(4000, "CloudDeck läuft weiter", "Zum Beenden: Rechtsklick auf das Wolkensymbol neben der Uhr.", ToolTipIcon.None);
                 }
                 return;

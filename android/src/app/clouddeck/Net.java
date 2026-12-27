@@ -39,7 +39,15 @@ class Net {
 
     private static final String IMAP = "imap.mail.me.com", SMTP = "smtp.mail.me.com";
     private final Account account;
-    private Wire imap;
+    private volatile Wire imap;
+    /** Aus der Antwort auf SELECT: Nummernkreis des Ordners und naechste freie Nummer. */
+    volatile long validity, uidNext;
+    private final Object line = new Object();
+    private int turn, waiting;
+    private boolean pending;
+
+    /** Es gibt etwas Neues: Geraet wach halten. */
+    protected void awake() { }
     private String selected;
     private int tag;
 
@@ -159,9 +167,12 @@ class Net {
                 if (imap == null) connectImap();
                 if (folder != null && !folder.isEmpty() && !folder.equals(selected)) {
                     selected = null;
-                    String status = run("SELECT " + quote(folder), null).status;
+                    Reply opened = run("SELECT " + quote(folder), null);
+                    String status = opened.status;
                     if (!status.startsWith("OK")) throw new ServerException("Ordner nicht verfügbar: " + status);
                     selected = folder;
+                    validity = number(opened.all, "UIDVALIDITY");
+                    uidNext = number(opened.all, "UIDNEXT");
                 }
                 return run(cmd, literal).all;
             } catch (LoginException | ServerException e) {
@@ -174,14 +185,68 @@ class Net {
         }
     }
 
-    int unseen() throws IOException {
+    private static long number(byte[] reply, String key) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\[" + key + " (\\d{1,18})\\]").matcher(new String(reply, StandardCharsets.ISO_8859_1));
+        return m.find() ? Long.parseLong(m.group(1)) : 0;
+    }
+
+    /** Erst nach der Anmeldung nennt der Server alle Faehigkeiten. */
+    boolean canIdle() throws IOException {
+        return (" " + new String(imap("INBOX", "CAPABILITY", null), StandardCharsets.ISO_8859_1).replaceAll("[\r\n]", " ") + " ").contains(" IDLE ");
+    }
+
+    /** Wartet im geoeffneten Ordner, bis der Server etwas meldet oder poke() aufgerufen wird. */
+    synchronized void idle() throws IOException {
+        Wire w = imap;
+        if (w == null || selected == null) throw new IOException("Nicht verbunden");
+        w.socket.setSoTimeout(29 * 60000);
+        String t = "a" + (++tag);
+        boolean news = false;
+        try {
+            w.write(t + " IDLE");
+            while (true) {
+                String s = w.readLine(null);
+                if (s.startsWith(t + " ")) {
+                    if (!s.startsWith(t + " OK")) throw new ServerException("IDLE: " + s);
+                    return;
+                }
+                if (s.startsWith("+")) synchronized (line) { waiting = ++turn; news |= pending; }
+                else if (s.matches("\\* \\d+ (EXISTS|EXPUNGE|FETCH.*)")) { news = true; awake(); }
+                if (news) poke();
+            }
+        } finally {
+            synchronized (line) { waiting = 0; pending = false; }
+            if (!w.socket.isClosed()) w.socket.setSoTimeout(60000);
+        }
+    }
+
+    /** Beendet das Warten; liefert die Nummer der Runde oder 0, wenn gerade nicht gewartet wird. */
+    int poke() {
+        synchronized (line) {
+            Wire w = imap;
+            if (waiting <= 0 || w == null) { pending |= waiting == 0; return 0; }
+            int now = waiting;
+            waiting = -now; // DONE nur einmal senden
+            try { w.write("DONE"); } catch (IOException e) { kill(); }
+            return now;
+        }
+    }
+
+    boolean idling(int round) { synchronized (line) { return waiting == -round; } }
+
+    /** Trennt sofort, auch waehrend ein anderer Thread wartet. */
+    void kill() { Wire w = imap; if (w != null) w.close(); }
+
+    int unseen() throws IOException { return unseenIds().size(); }
+
+    List<Long> unseenIds() throws IOException {
+        List<Long> out = new java.util.ArrayList<>();
         String all = new String(imap("INBOX", "UID SEARCH UNSEEN UNDELETED", null), StandardCharsets.ISO_8859_1);
         for (String line : all.split("\r?\n"))
             if (line.startsWith("* SEARCH")) {
-                String ids = line.substring(8).trim();
-                return ids.isEmpty() ? 0 : ids.split(" +").length;
+                for (String id : line.substring(8).trim().split(" +")) if (!id.isEmpty()) out.add(Long.parseLong(id));
             }
-        return 0;
+        return out;
     }
 
     private static void expect(Wire w, char code, String what) throws IOException {

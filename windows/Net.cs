@@ -53,6 +53,8 @@ namespace CloudDeck
         Wire imap;
         string selected;
         int tag;
+        // Aus der Antwort auf SELECT: Nummernkreis des Ordners und naechste freie Nummer.
+        public long Validity, UidNext;
 
         public Net(Account a) { account = a; }
 
@@ -68,7 +70,7 @@ namespace CloudDeck
             {
                 tcp = new TcpClient();
 #if TEST
-                host = "127.0.0.1"; port += 20000; tls = false;
+                host = "127.0.0.1"; port += int.Parse(Environment.GetEnvironmentVariable("CLOUDDECK_TESTBASIS") ?? "20000"); tls = false;
 #endif
                 try
                 {
@@ -188,9 +190,10 @@ namespace CloudDeck
                         if (!string.IsNullOrEmpty(folder) && folder != selected)
                         {
                             selected = null;
-                            Run("SELECT " + Quote(folder), null, out status);
+                            string opened = Latin1.GetString(Run("SELECT " + Quote(folder), null, out status));
                             if (!status.StartsWith("OK")) throw new InvalidOperationException("Ordner nicht verfügbar: " + status);
                             selected = folder;
+                            if (folder == "INBOX") { Validity = Number(opened, "UIDVALIDITY"); UidNext = Number(opened, "UIDNEXT"); }
                         }
                         return Run(cmd, literal, out status);
                     }
@@ -204,11 +207,20 @@ namespace CloudDeck
             }
         }
 
-        public int Unseen()
+        static long Number(string reply, string key)
         {
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(reply, @"\[" + key + @" (\d{1,18})\]");
+            return m.Success ? long.Parse(m.Groups[1].Value) : 0;
+        }
+
+        public int Unseen() { return UnseenIds().Count; }
+
+        public List<long> UnseenIds()
+        {
+            List<long> ids = new List<long>();
             foreach (string line in Latin1.GetString(Imap("INBOX", "UID SEARCH UNSEEN UNDELETED", null)).Split('\n'))
-                if (line.StartsWith("* SEARCH")) return line.Substring(8).Split(new[] { ' ', '\r' }, StringSplitOptions.RemoveEmptyEntries).Length;
-            return 0;
+                if (line.StartsWith("* SEARCH")) foreach (string id in line.Substring(8).Split(new[] { ' ', '\r' }, StringSplitOptions.RemoveEmptyEntries)) ids.Add(long.Parse(id));
+            return ids;
         }
 
         static string Expect(Wire w, char code, string what)
@@ -260,7 +272,7 @@ namespace CloudDeck
             if (u.Scheme != "https" || !u.IsDefaultPort || !u.Host.EndsWith(".icloud.com", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Adresse nicht erlaubt: " + u.Host);
 #if TEST
-            HttpWebRequest r = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:20443" + u.PathAndQuery);
+            HttpWebRequest r = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + (443 + int.Parse(Environment.GetEnvironmentVariable("CLOUDDECK_TESTBASIS") ?? "20000")) + u.PathAndQuery);
 #else
             HttpWebRequest r = (HttpWebRequest)WebRequest.Create(u);
 #endif
