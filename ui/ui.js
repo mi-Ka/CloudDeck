@@ -168,7 +168,7 @@ const Setup = {
       field('Apple Account', f.id, 'Die Adresse, mit der du dich bei Apple anmeldest'), field('iCloud-Mail-Adresse', f.mail, 'Endet auf icloud.com, me.com oder mac.com'),
       field('Dein Name', f.name), field('App-Passwort', f.pass, 'Nicht dein normales Apple-Passwort. Es wird verschlüsselt auf diesem Gerät gespeichert.'),
       error, button,
-      h('button', { type: 'button', class: 'link', onclick: () => Native.call('web', { service: location.hash.slice(1) }) }, 'Stattdessen iCloud.com verwenden')));
+      onlineShown() && h('button', { type: 'button', class: 'link', onclick: () => Native.call('web', { service: location.hash.slice(1) }) }, 'Stattdessen iCloud.com verwenden')));
   },
   async signOut() {
     if (!await confirmDialog('App-Passwort entfernen?', 'Mail, Kalender und Kontakte werden auf diesem Gerät getrennt. Deine Daten in iCloud bleiben unverändert.', 'Entfernen')) return;
@@ -210,6 +210,8 @@ const Maps = {
   label(text) { return this.link(text) ? 'Link öffnen' : 'In Karten öffnen'; },
   open(text) { const url = this.link(text); return url ? Native.call('open', { url }) : Native.call('map', { query: this.query(text) }); }
 };
+// Auf dem Handy sind die Seiten mit iCloud-Anmeldung ausgeblendet, solange „Mehr“ > „iCloud-Dienste mit Anmeldung“ aus ist.
+const onlineShown = () => !window.CloudDeck || !CloudDeck.online || CloudDeck.online();
 const viewMenu = (reload, more = () => []) => iconButton('gear', 'Menü', e => menuBelow(e.currentTarget, [{ icon: 'refresh', text: 'Aktualisieren', run: reload },
-  { icon: 'sliders', text: 'Einstellungen', run: () => Setup.settings() }, null, ...more(), null, { icon: 'web', text: 'Auf iCloud.com öffnen', run: () => Native.call('web', { service: location.hash.slice(1) || 'mail' }) }]));
+  { icon: 'sliders', text: 'Einstellungen', run: () => Setup.settings() }, null, ...more(), ...(onlineShown() ? [null, { icon: 'web', text: 'Auf iCloud.com öffnen', run: () => Native.call('web', { service: location.hash.slice(1) || 'mail' }) }] : [])]));
 const sideToggle = extra => iconButton('sidebar', 'Seitenleiste ein- oder ausblenden', () => document.body.classList.toggle(matchMedia('(max-width:1000px)').matches ? 'showside' : 'noside'), { class: 'ib ' + extra });

@@ -7,6 +7,9 @@ iCloud als eigene App für Windows und Android. Kein Apple-Produkt.
   Wer dort Mail, Kalender oder Kontakte anklickt, landet in der eigenen Oberfläche; eine Mail auf der Startseite, „Neue E-Mail“ und „Neues Ereignis“ öffnen sich dort direkt. Online öffnen sie sich nur über Zahnrad > „Auf iCloud.com öffnen“.
 - **Karten:** Apples Karten im Web, ohne Anmeldung. Auf Android öffnen angetippte Adressen und Karten-Links die Karten-App des Handys, zum Beispiel zum Navigieren.
 
+**Android:** Fotos, Drive, Notizen, Erinnerungen, Wo ist?, Pages, Numbers, Keynote und die Startseite sind zunächst ausgeblendet, ebenso „Auf iCloud.com öffnen“.
+Apple bietet die Anmeldung per Passcode (Passkey) in Apps nicht an. Wer sich mit Passwort anmeldet, blendet sie über „Mehr“ > „iCloud-Dienste mit Anmeldung“ ein.
+
 ## Einrichten
 
 1. Auf [account.apple.com](https://account.apple.com) unter „Anmeldung und Sicherheit“ > „App-spezifische Passwörter“ ein Passwort erstellen.

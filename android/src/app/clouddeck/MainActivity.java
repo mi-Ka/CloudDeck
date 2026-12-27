@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
@@ -102,9 +103,10 @@ public class MainActivity extends Activity {
             final int index = i;
             boolean more = i == ICONS.length;
             tabs[i] = tab(more ? "Mehr" : NAMES[i], more ? R.drawable.ic_mehr : ICONS[i]);
-            tabs[i].setOnClickListener(v -> { if (more) showMore(v); else open(index); });
+            tabs[i].setOnClickListener(v -> { if (more) showMore(v); else open(index == ICONS.length - 1 ? lastTab() : index); });
             nav.addView(tabs[i], new LinearLayout.LayoutParams(0, dp(56), 1));
         }
+        nameLastTab();
         root.addView(nav);
         setContentView(root);
 
@@ -370,6 +372,35 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Apple bietet die Anmeldung per Passcode in Apps nicht an; deshalb sind die Dienste, die sie brauchen, zunächst ausgeblendet. */
+    static boolean onlineShown(Context c) { return Store.prefs(c).getBoolean("icloud-dienste", false); }
+
+    private void showOnline(boolean on) {
+        Store.prefs(this).edit().putBoolean("icloud-dienste", on).apply();
+        nameLastTab();
+        int now = Store.prefs(this).getInt("dienst", 0);
+        // Auch Mail, Kalender und Kontakte koennen gerade online laufen.
+        if (!on && now != MAPS && web.getVisibility() == View.VISIBLE) open(now < LOCAL.length ? now : 0);
+        else select(now);
+        toast(on ? "Fotos, Drive, Notizen und weitere stehen jetzt unter „Mehr“" : "iCloud-Dienste mit Anmeldung ausgeblendet");
+    }
+
+    /** Vierter Knopf: Fotos oder, solange die iCloud-Dienste ausgeblendet sind, Karten. */
+    private int lastTab() { return onlineShown(this) ? ICONS.length - 1 : MAPS; }
+
+    private void nameLastTab() {
+        LinearLayout tab = tabs[ICONS.length - 1];
+        boolean maps = lastTab() == MAPS;
+        tab.setContentDescription(NAMES[lastTab()]);
+        ((ImageView) ((FrameLayout) tab.getChildAt(0)).getChildAt(0)).setImageResource(maps ? R.drawable.ic_karten : R.drawable.ic_fotos);
+        ((TextView) tab.getChildAt(1)).setText(NAMES[lastTab()]);
+    }
+
+    private void select(int index) {
+        int slot = index == lastTab() ? ICONS.length - 1 : Math.min(index, ICONS.length);
+        for (int i = 0; i < tabs.length; i++) paint(tabs[i], i == slot);
+    }
+
     /** Führt die Adresse zu einem Dienst, den CloudDeck selbst anzeigt? Liefert dessen Nummer oder -1. */
     private int localIndex(Uri uri) {
         String host = uri.getHost();
@@ -380,8 +411,9 @@ public class MainActivity extends Activity {
     }
 
     private void open(int index) {
+        if (index >= LOCAL.length && index != MAPS && !onlineShown(this)) index = 0;
         Store.prefs(this).edit().putInt("dienst", index).apply();
-        for (int i = 0; i < tabs.length; i++) paint(tabs[i], i == Math.min(index, ICONS.length));
+        select(index);
         boolean own = index < LOCAL.length;
         local.setVisibility(own ? View.VISIBLE : View.GONE);
         web.setVisibility(own ? View.GONE : View.VISIBLE);
@@ -392,17 +424,20 @@ public class MainActivity extends Activity {
 
     private void showMore(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        for (int i = ICONS.length; i <= HOME; i++) {
+        boolean online = onlineShown(this);
+        for (int i = ICONS.length; online && i <= HOME; i++) {
             menu.getMenu().add(0, i, i, NAMES[i]);
             if (NAMES[i].equals("Wo ist?")) menu.getMenu().add(0, MAPS, i, NAMES[MAPS]);
         }
         menu.getMenu().add(1, 100, 100, "Neu laden");
         if (!getString(R.string.update_repo).isEmpty()) menu.getMenu().add(1, 102, 100, "Nach Updates suchen");
+        menu.getMenu().add(1, 103, 100, "iCloud-Dienste mit Anmeldung").setCheckable(true).setChecked(online);
         menu.getMenu().add(1, 101, 101, "Abmelden …");
         menu.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 100) (local.getVisibility() == View.VISIBLE ? local : web).reload();
             else if (item.getItemId() == 101) confirmSignOut();
             else if (item.getItemId() == 102) checkForUpdate();
+            else if (item.getItemId() == 103) showOnline(!online);
             else open(item.getItemId());
             return true;
         });

@@ -79,6 +79,10 @@ class Bridge {
         pool.shutdown();
     }
 
+    /** Sind die Dienste mit iCloud-Anmeldung eingeblendet? */
+    @JavascriptInterface
+    public boolean online() { return MainActivity.onlineShown(app); }
+
     @JavascriptInterface
     public void post(String message) {
         pool.execute(() -> {
