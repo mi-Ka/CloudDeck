@@ -263,13 +263,14 @@ const Imap = {
   async flagged(text, filter) {
     const all = [];
     for (const raw of this.sources) {
-      const uids = await this.search(raw, text, 'FLAGGED' + (filter === 'UNSEEN' ? ' UNSEEN' : ''));
+      const uids = await this.search(raw, text, 'FLAGGED' + (filter && ' ' + filter));
       for (const o of await this.fetch(raw, uids, 'INTERNALDATE')) all.push([this.place(raw) + +o.UID, +this.day(o) || 0]);
     }
     return all.sort((a, b) => b[1] - a[1]).map(x => x[0]);
   },
   async countFlagged() { let n = 0; for (const raw of this.sources) n += (await this.search(raw, '', 'FLAGGED')).length; return n; },
-  // filter: '', 'UNSEEN' oder 'FLAGGED'
+  any: list => list.length > 1 ? `OR ${list[0]} ${Imap.any(list.slice(1))}` : list[0],
+  // filter: IMAP-Suchausdruck oder ''
   async search(folder, text, filter = '') {
     if (folder === this.ALL) return this.flagged(text, filter);
     const cmd = 'UNDELETED' + (filter && ' ' + filter);
@@ -501,6 +502,7 @@ const Ical = {
       else if (p.name === 'EXDATE') cur.exdates.push(...p.value.split(',').map(v => this.date({ value: v, params: p.params })).filter(Boolean));
       else if (p.name === 'RECURRENCE-ID') cur.rid = this.date(p);
       else if (p.name === 'ATTENDEE') cur.people++;
+      else if (p.name === 'URL') cur.url = p.value.trim();
       else if (['SUMMARY', 'LOCATION', 'DESCRIPTION', 'UID', 'STATUS'].includes(p.name)) cur[p.name.toLowerCase()] = Lines.unesc(p.value);
     }
     return out;
@@ -559,7 +561,7 @@ const Ical = {
       const start = new Date(this.toReal(wall, e.start.tz));
       const span = e.end ? e.end.day ? e.end.wall - e.start.wall : this.real(e.end) - this.real(e.start) : e.length !== undefined ? e.length : e.start.day ? 86400000 : 0;
       const end = e.start.day ? new Date(this.toReal(wall + (span || 86400000), e.start.tz)) : new Date(+start + span);
-      if (start < to && (end > from || +start >= +from)) out.push({ item, title: e.summary || 'Ohne Titel', location: e.location || '', notes: e.description || '', people: e.people, day: e.start.day, start, end, wall, tz: e.start.tz, rid: e.rid, series });
+      if (start < to && (end > from || +start >= +from)) out.push({ item, title: e.summary || 'Ohne Titel', location: e.location || '', notes: e.description || '', url: e.url || '', people: e.people, day: e.start.day, start, end, wall, tz: e.start.tz, rid: e.rid, series });
     };
     for (const e of all) {
       if (e.rid) add(e, e.start.wall, true);
@@ -599,8 +601,33 @@ const Ical = {
     if (f.location) l.push('LOCATION:' + Lines.esc(f.location));
     if (f.notes) l.push('DESCRIPTION:' + Lines.esc(f.notes));
     if (f.repeat) l.push('RRULE:FREQ=' + f.repeat);
-    if (f.alarm !== '') l.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Erinnerung', `TRIGGER:-PT${f.alarm}M`, 'END:VALARM');
+    if (f.url) l.push('URL;VALUE=URI:' + f.url);
+    for (const m of new Set(f.alarms)) l.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Erinnerung', `TRIGGER:-PT${m}M`, 'END:VALARM');
     return { uid, text: Lines.fold([...l, 'END:VEVENT', 'END:VCALENDAR']) };
+  },
+  // Eigenstaendige Kopie eines einzelnen Termins mit neuer Kennung: ohne Serie und ohne Teilnehmer, damit niemand Post bekommt.
+  copy(text, set, rid) {
+    const head = []; let block = null, depth = 0, pick = null;
+    for (const line of Lines.unfold(text)) {
+      const p = Lines.parse(line);
+      if (!block) { if (p.name === 'BEGIN' && p.value === 'VEVENT') { block = []; depth = 0; } else head.push(line); continue; }
+      if (p.name === 'END' && !depth) {
+        const r = block.map(Lines.parse).find(x => x.name === 'RECURRENCE-ID');
+        if (r ? rid && +this.real(this.date(r)) === +this.real(rid) : !pick) pick = block;
+        block = null; continue;
+      }
+      if (p.name === 'BEGIN') depth++;
+      block.push(line);
+      if (p.name === 'END') depth--;
+    }
+    const uid = crypto.randomUUID().toUpperCase(), drop = ['UID', 'DTSTAMP', 'CREATED', 'LAST-MODIFIED', 'SEQUENCE', 'RRULE', 'RDATE', 'EXDATE', 'RECURRENCE-ID', 'ATTENDEE', 'ORGANIZER', 'DURATION']; depth = 0;
+    const kept = pick.filter(line => {
+      const p = Lines.parse(line); if (p.name === 'BEGIN') depth++;
+      const top = !depth; if (p.name === 'END') depth--;
+      return top ? !drop.includes(p.name) && !(p.name in set) : p.name !== 'UID' && p.name !== 'X-WR-ALARMUID';
+    });
+    const end = head.pop();
+    return { uid, text: Lines.fold([...head, 'BEGIN:VEVENT', 'UID:' + uid, 'DTSTAMP:' + this.now(), 'CREATED:' + this.now(), ...Object.values(set).filter(Boolean), ...kept, 'END:VEVENT', end]) };
   },
   // Aendert nur die genannten Felder; alles andere (Hinweise, Apple-Felder) bleibt erhalten.
   // change(p, isMaster) liefert zusaetzliche Zeilen; drop(event) entfernt ganze Ausnahmen.

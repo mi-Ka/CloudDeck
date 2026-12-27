@@ -33,6 +33,7 @@ const Book = {
   },
   read(item) { let c = this.parsed.get(item); if (!c) this.parsed.set(item, c = Vcard.read(item)); return c; },
   births() { return this.data ? this.data.cards.filter(i => /^(?:[\w-]+\.)?BDAY[;:]/im.test(i.data)).map(i => this.read(i)).filter(c => !c.group).map(c => ({ name: c.name, ...Vcard.birth(c) })).filter(b => b.d) : null; },
+  addresses() { return this.data ? this.data.cards.filter(i => /^(?:[\w-]+\.)?ADR[;:]/im.test(i.data)).map(i => this.read(i)).flatMap(c => c.addresses.filter(a => a.value).map(a => ({ name: c.name, value: a.value.replace(/\n/g, ', ') }))) : []; },
   async mails() {
     await this.load(); if (!this.data) await this.sync(); else this.sync().catch(e => console.warn(e.message));
     return this.data.cards.map(i => this.read(i)).flatMap(c => c.mails.map(m => `"${c.name.replace(/"/g, '')}" <${m.value}>`));

@@ -4,6 +4,7 @@ iCloud als eigene App für Windows und Android. Kein Apple-Produkt.
 
 - **Mail, Kalender, Kontakte:** eigene Oberfläche, einmal mit App-Passwort verbunden
 - **Fotos, Drive, Notizen, Erinnerungen, Wo ist?, Pages, Numbers, Keynote:** das originale iCloud.com
+- **Karten:** unter Windows Apples Karten im CloudDeck-Fenster, auf Android die Karten-App des Handys
 
 ## Einrichten
 
@@ -20,12 +21,13 @@ iCloud als eigene App für Windows und Android. Kein Apple-Produkt.
 
 - **Meldung mit Absender, Betreff und Textanfang:** ein- und ausschalten unter Zahnrad > „Einstellungen“ > „Mitteilungen“. Antippen öffnet die Mail.
   - Android: CloudDeck hält eine Verbindung zu Apples Mailserver offen und meldet neue Mails meist sofort, sonst etwa jede Minute.
-    Android verlangt dafür einen dauerhaften Hinweis in der Statusleiste; dort steht die Zahl der ungelesenen Mails.
+    Gemeldet wird jede Mail nur einmal, wenn sie eintrifft. Android verlangt für die Verbindung einen Dauerhinweis („Wartet auf neue E-Mails“).
+    Er lässt sich unter „Mitteilungen“ ausblenden; die Meldungen kommen trotzdem.
     Beim ersten Öffnen „im Hintergrund laufen“ erlauben, sonst kommen Meldungen bei ausgeschaltetem Bildschirm später.
   - Windows: Prüfung jede Minute, solange CloudDeck läuft.
 - **Zahl** unter Windows: am Taskleisten-Symbol, an der Wolke neben der Uhr und am Mail-Knopf. Prüfung jede Minute, solange CloudDeck läuft.
-- **Zahl** unter Android: in der Statusleiste und am Mail-Knopf. Sind die Meldungen ausgeschaltet, im Hintergrund frühestens alle 15 Minuten aktuell.
-  Ob auch am App-Symbol eine Zahl oder nur ein Punkt steht, hängt vom Hersteller ab.
+- **Zahl** unter Android: ungelesene Mails am Mail-Knopf in der App. Am App-Symbol zählen nur die gemeldeten neuen Mails;
+  ob dort eine Zahl oder nur ein Punkt steht, hängt vom Hersteller ab.
 
 ## Updates (Android)
 
@@ -46,7 +48,12 @@ als `CloudDeck-<versionCode>.apk` an ein neues GitHub-Release hängen.
   ihre Mail geöffnet hast. Im Spam-Ordner bleiben Bilder blockiert.
 - **Verschieben:** Mails mit der Maus auf einen Ordner ziehen oder „Bewegen“ wählen. Einzelne Termine lassen sich auf einen anderen Tag oder eine andere Uhrzeit ziehen.
 - **Tasten in der Mail-Liste:** Pfeile blättern, `Entf` bewegt in den Papierkorb, `Esc` hebt die Auswahl auf.
-- **Neuer Termin:** Doppelklick in den Kalender, auf Handy und Tablet `+`.
+- **Neuer Termin:** Doppelklick in den Kalender, auf Handy und Tablet lange auf eine freie Stelle drücken oder `+`.
+  Als Ort schlägt CloudDeck zuletzt benutzte Orte und Adressen aus den Kontakten vor.
+- **Termine kopieren:** Rechtsklick oder langes Drücken auf den Termin, dann „Ausschneiden“, „Kopieren“ oder „Duplizieren“;
+  auf einer freien Stelle „Einsetzen“. Kopien enthalten nie Teilnehmer, damit niemand eine Einladung bekommt.
+- **Karten:** Orte in Terminen und Adressen in Kontakten antippen. Erst dann geht der Ort an den Kartendienst. Ohne API-Schlüssel und ohne Anmeldung.
+- **Mails filtern:** Der Filterknopf schaltet den zuletzt gewählten Filter ein und aus. „Gefiltert nach“ antippen, um ihn zu ändern.
 - **Kategorien, VIP, Markiert:** links unter dem Eingang. Rechtsklick oder langes Drücken auf eine Mail macht den Absender zum VIP
   oder ordnet ihn fest einer Kategorie zu. „Markiert“ zeigt Mails aus allen Ordnern außer Spam und Papierkorb.
 - **Geburtstage im Kalender** kommen aus den Kontakten, auch ohne Jahreszahl. Links lassen sie sich ausblenden.
@@ -61,7 +68,8 @@ als `CloudDeck-<versionCode>.apk` an ein neues GitHub-Release hängen.
   das Ergebnis kann von iCloud.com abweichen. VIP und Zuordnungen gelten nur auf dem jeweiligen Gerät.
 - Bei Serienterminen lassen sich Zeiten, bei Terminen mit Teilnehmern alle Angaben nur auf iCloud.com ändern
   (Zahnrad > „Auf iCloud.com öffnen“).
-- Nur auf iCloud.com: Erinnerung, Mail-Regeln, Einladungen im Kalender, Kontaktfotos ändern.
+- Nur auf iCloud.com: Erinnerungen, Mail-Regeln, Einladungen, Wegzeit und Anhänge im Kalender, Kontaktfotos ändern.
+- Der Filter „Nur E-Mails mit Anhängen“ erkennt Anhänge am Aufbau der Mail und kann einzelne übersehen.
 - Auf iCloud.com bestimmt weiterhin Apple, wann eine neue Anmeldung nötig ist.
 
 ## Sicherheit

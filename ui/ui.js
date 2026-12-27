@@ -10,6 +10,7 @@ const ICONS = {
   junk: 'M3 4h18v4H3zM5 8v12h14V8M9.5 11.5l5 5M14.5 11.5l-5 5', trash: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6', folder: 'M3 6h6l2 2h10v11H3z',
   compose: 'M12 4H4v16h16v-8M9 15l1-4 9-9 3 3-9 9z', reply: 'M10 5L3 12l7 7v-4c6 0 9 2 11 5 0-7-4-12-11-12z', replyAll: 'M7 6l-5 6 5 6M12 5l-6 7 6 7v-4c5 0 8 2 10 5 0-7-4-12-10-12z', forward: 'M14 5l7 7-7 7v-4c-6 0-9 2-11 5 0-7 4-12 11-12z',
   flag: 'M5 21V4h13l-3 4 3 4H5', unread: 'M3 6h18v13H3zM3 7l9 7 9-7', back: 'M15 4l-8 8 8 8', next: 'M9 4l8 8-8 8', plus: 'M12 4v16M4 12h16', refresh: 'M20 12a8 8 0 1 1-2.5-5.8M20 3v5h-5', close: 'M5 5l14 14M19 5L5 19',
+  pin: 'M12 21c-5-6-7-8.500-7-12a7 7 0 0 1 14 0c0 3.500-2 6-7 12zM12 6.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z', clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2', bell: 'M6 17V11a6 6 0 0 1 12 0v6l1.500 2h-15zM10 21h4', cal: 'M4 5h16v15H4zM4 10h16M8 3v4M16 3v4', repeat: 'M4 11V9a3 3 0 0 1 3-3h12M16 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H5M8 21l-3-3 3-3', copy: 'M8 8h12v13H8zM8 16H4V3h12v5', cut: 'M6.500 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM17.500 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM8 15.500L17 3M16 15.500L7 3', paste: 'M7 5H4v16h16V5h-3M8 3h8v4H8zM8 12h8M8 16h5', notes: 'M4 6h16M4 12h16M4 18h10', check: 'M5 12.500l5 5L19.500 7',
   clip: 'M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7', search: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5L21 21', web: 'M14 4h6v6M20 4l-9 9M10 5H4v15h15v-6', user: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c0-5 4-7 8-7s8 2 8 7'
 };
 // Baut DOM-Elemente; Texte werden immer als Text eingefuegt, nie als HTML.
@@ -55,6 +56,8 @@ let toastTimer;
 function toast(text, bad) {
   const t = document.getElementById('toast');
   t.textContent = text; t.className = 'show' + (bad ? ' bad' : '');
+  // Ueber offene Dialoge legen; aeltere WebViews kennen das nicht.
+  if (t.showPopover) { t.popover = 'manual'; if (t.matches(':popover-open')) t.hidePopover(); t.showPopover(); }
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = ''; }, bad ? 7000 : 3000);
 }
 function fail(e) {
@@ -68,7 +71,7 @@ const touch = () => matchMedia('(pointer:coarse)').matches;
 function longPress(el, run) {
   let timer, fired = false;
   const stop = () => clearTimeout(timer);
-  el.addEventListener('touchstart', e => { fired = false; stop(); if (e.touches.length === 1) { const { clientX: x, clientY: y } = e.touches[0]; timer = setTimeout(() => { fired = true; if (!document.querySelector('.menu')) run(x, y); }, 600); } }, { passive: true });
+  el.addEventListener('touchstart', e => { fired = false; stop(); if (e.touches.length === 1) { const { clientX: x, clientY: y } = e.touches[0]; timer = setTimeout(() => { fired = true; if (!document.querySelector('.menu,dialog')) run(x, y, e.target); }, 600); } }, { passive: true });
   el.addEventListener('touchmove', stop, { passive: true }); el.addEventListener('touchcancel', stop);
   el.addEventListener('touchend', e => { stop(); if (fired) e.preventDefault(); });
 }
@@ -81,13 +84,16 @@ const empty = text => h('div', { class: 'empty' }, text);
 const initials = s => (s.match(/[\p{L}\p{N}]+/gu) || ['?']).filter((_, i, a) => i === 0 || i === a.length - 1).map(w => w[0]).join('').toUpperCase();
 const avatar = (name, photo) => photo ? h('img', { class: 'avatar', src: photo, alt: '' }) : h('div', { class: 'avatar', 'aria-hidden': 'true' }, initials(name));
 
-function dialog(title, body, buttons, onclose) {
-  const d = h('dialog', { class: 'sheet' });
-  const close = () => { d.close(); d.remove(); };
-  d.append(h('h2', {}, title), body, h('div', { class: 'actions' }, buttons.map(b => h('button', { type: 'button', class: b.kind || '', onclick: guard(async e => {
+// bar: Kopfzeile wie bei Apple mit Kreuz links und Haken rechts statt einer Knopfreihe unten.
+function dialog(title, body, buttons, onclose, bar) {
+  const d = h('dialog', { class: 'sheet' + (bar ? ' bar' : '') });
+  const close = () => { d.close(); d.remove(); body.dispatchEvent(new Event('closed')); };
+  const make = b => h('button', { type: 'button', class: (b.kind || '') + (bar ? ' ib' : ''), title: bar ? b.text : null, 'aria-label': bar ? b.text : null, onclick: guard(async e => {
     e.currentTarget.disabled = true; const btn = e.currentTarget;
     try { if (!b.run || await b.run() !== false) close(); } finally { btn.disabled = false; }
-  }) }, b.text))));
+  }) }, bar ? icon(b.kind === 'primary' ? 'check' : 'close') : b.text);
+  if (bar) d.append(h('div', { class: 'barhead' }, buttons.length > 1 ? make(buttons[0]) : h('i'), h('h2', {}, title), make(buttons[buttons.length - 1])), body);
+  else d.append(h('h2', {}, title), body, h('div', { class: 'actions' }, buttons.map(make)));
   d.addEventListener('cancel', e => { e.preventDefault(); if (!onclose || onclose() !== false) close(); });
   document.body.append(d); d.showModal();
   return close;
@@ -181,12 +187,22 @@ const Setup = {
       h('h3', {}, 'Konto'), h('div', { class: 'line' }, h('span', {}, this.account.mail), h('button', { type: 'button', class: 'link danger', onclick: () => this.signOut() }, 'Konto trennen …')),
       h('h3', {}, 'Mitteilungen'), toggle('Neue E-Mails mit Vorschau melden', push.on, 'on'), push.on && push.lock !== undefined ? toggle('Auch auf dem Sperrbildschirm', push.lock, 'lock') : [],
       push.on && push.battery === false ? h('div', { class: 'line' }, h('span', {}, 'Meldungen können sich verspäten, weil Android den Akkuverbrauch begrenzt.'), h('button', { type: 'button', class: 'link', onclick: change(() => ({ battery: true })) }, 'Aufheben')) : [],
+      push.on && push.hint ? h('div', { class: 'line' }, h('span', {}, 'Dauerhinweis „Wartet auf neue E-Mails“. Android verlangt ihn, du kannst ihn aber in den Android-Einstellungen ausschalten.'), h('button', { type: 'button', class: 'link', onclick: change(() => ({ hint: true })) }, 'Ausschalten …')) : [],
       people('mail-vip', 'VIP', 'Noch niemand. Rechtsklick oder langes Drücken auf eine Mail fügt den Absender hinzu.', (mail, name) => name && name !== mail ? `${name} (${mail})` : mail),
       people('mail-absender', 'Eigene Zuordnung zu Kategorien', 'Noch keine. Rechtsklick oder langes Drücken auf eine Mail, dann „Absender kategorisieren“.', (mail, cat) => `${mail}: ${CATS[cat][1]}`),
       h('h3', {}, 'Ansicht'), h('label', { class: 'line' }, h('span', {}, 'Bilder in E-Mails automatisch laden'), h('input', { type: 'checkbox', class: 'switch', role: 'switch', checked: Pref.get('mail-bilder', true), onchange: e => Pref.set('mail-bilder', e.currentTarget.checked) })), h('p', { class: 'muted' }, 'Absender können dadurch erkennen, dass du ihre Mail geöffnet hast. Im Spam-Ordner bleiben Bilder immer blockiert.'), h('div', { class: 'line' }, h('span', {}, 'Spaltenbreiten'), h('button', { type: 'button', class: 'link', onclick: () => { Pref.set('breite-side', null); Pref.set('breite-list', null); columnWidths(); toast('Spaltenbreiten zurückgesetzt'); } }, 'Zurücksetzen')),
       h('p', { class: 'muted' }, 'VIP, Kategorien und Breiten gelten nur auf diesem Gerät.')].flat(Infinity));
     draw(); dialog('Einstellungen', box, [{ text: 'Fertig', kind: 'primary' }]);
   }
+};
+// Orte zeigt auf dem Handy die Karten-App des Geraets, unter Windows Apples Karten im CloudDeck-Fenster. Ohne API:
+// Der Ort geht erst beim Antippen hinaus, und nur an den Kartendienst.
+const Maps = {
+  link: text => (text.match(/https?:\/\/[^\s<>"]+/i) || [''])[0],
+  // iCloud schreibt oft „Name\nStrasse, PLZ Ort“; steht der Name schon in der Anschrift, faellt er weg.
+  query(text) { const l = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean); if (l.length > 1 && l.slice(1).join(' ').toLowerCase().includes(l[0].toLowerCase())) l.shift(); return l.join(', '); },
+  label(text) { return this.link(text) ? 'Link öffnen' : 'In Karten öffnen'; },
+  open(text) { const url = this.link(text); return url ? Native.call('open', { url }) : Native.call('map', { query: this.query(text) }); }
 };
 const viewMenu = (reload, more = () => []) => iconButton('gear', 'Menü', e => menuBelow(e.currentTarget, [{ icon: 'refresh', text: 'Aktualisieren', run: reload },
   { icon: 'sliders', text: 'Einstellungen', run: () => Setup.settings() }, null, ...more(), null, { icon: 'web', text: 'Auf iCloud.com öffnen', run: () => Native.call('web', { service: location.hash.slice(1) || 'mail' }) }]));

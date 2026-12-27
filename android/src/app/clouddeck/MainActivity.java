@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Push.tidy(this);
         dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         int bar = dark ? 0xFF1C1C1E : 0xFFF2F2F7;
         getWindow().setStatusBarColor(bar);
@@ -238,12 +239,25 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Zeigt einen Ort in der Karten-App des Geraets; ohne eine solche App Apples Karten im Browser. */
+    void openMap(String query) {
+        String q = Uri.encode(query);
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(q.isEmpty() ? "geo:0,0" : "geo:0,0?q=" + q)));
+        } catch (ActivityNotFoundException e) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.apple.com/" + (q.isEmpty() ? "" : "search?query=" + q))));
+            } catch (ActivityNotFoundException x) {
+                throw new IllegalStateException("Keine Karten-App gefunden");
+            }
+        }
+    }
+
     void showUnread(int n) {
-        Unread.show(this, n);
         runOnUiThread(() -> {
             count.setText(Unread.label(n));
             count.setVisibility(n == 0 ? View.GONE : View.VISIBLE);
-            tabs[0].setContentDescription(n == 0 ? "Mail" : "Mail, " + n + " neue");
+            tabs[0].setContentDescription(n == 0 ? "Mail" : "Mail, " + n + " ungelesene");
         });
     }
 
@@ -288,13 +302,19 @@ public class MainActivity extends Activity {
 
     private void showMore(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        for (int i = ICONS.length; i < NAMES.length; i++) menu.getMenu().add(0, i, i, NAMES[i]);
+        for (int i = ICONS.length; i < NAMES.length; i++) {
+            menu.getMenu().add(0, i, i, NAMES[i]);
+            if (NAMES[i].equals("Wo ist?")) menu.getMenu().add(0, 103, i, "Karten");
+        }
         menu.getMenu().add(1, 100, 100, "Neu laden");
         if (!getString(R.string.update_repo).isEmpty()) menu.getMenu().add(1, 102, 100, "Nach Updates suchen");
         menu.getMenu().add(1, 101, 101, "Abmelden …");
         menu.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 100) (local.getVisibility() == View.VISIBLE ? local : web).reload();
             else if (item.getItemId() == 101) confirmSignOut();
+            else if (item.getItemId() == 103) {
+                try { openMap(""); } catch (IllegalStateException e) { toast(e.getMessage()); }
+            }
             else if (item.getItemId() == 102) checkForUpdate();
             else open(item.getItemId());
             return true;

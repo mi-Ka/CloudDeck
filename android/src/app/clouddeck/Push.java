@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.service.notification.StatusBarNotification;
 import java.io.IOException;
 import java.util.HashSet;
@@ -27,8 +28,8 @@ import java.util.Set;
  * kennt der Server das nicht, wird jede Minute gefragt. Es ist kein fremder Dienst beteiligt.
  */
 public class Push extends Service {
-    private static final String CHANNEL = "eingang", TAG = "mail";
-    private static final int MOST = 5;
+    private static final String CHANNEL = "eingang", WAITING = "dienst", TAG = "mail";
+    private static final int MOST = 5, ID = 1;
     private static volatile Push running;
     private static PowerManager.WakeLock lock;
     private final Object bell = new Object();
@@ -78,7 +79,7 @@ public class Push extends Service {
 
     @Override
     public int onStartCommand(Intent i, int flags, int id) {
-        try { startForeground(Unread.ID, Unread.build(this, Unread.last)); } catch (IllegalStateException e) { stopSelf(); return START_NOT_STICKY; }
+        try { startForeground(ID, waiting()); tidy(this); } catch (IllegalStateException e) { stopSelf(); return START_NOT_STICKY; }
         return START_STICKY;
     }
 
@@ -92,7 +93,35 @@ public class Push extends Service {
         wake();
         if (n != null) new Thread(n::kill).start();
         super.onDestroy();
-        Unread.show(this, Unread.last);
+    }
+
+    /** Den Dauerhinweis verlangt Android fuer die offene Verbindung. Er nennt bewusst keine Zahl: Gemeldet werden nur neue Mails. */
+    private Notification waiting() {
+        channel(this);
+        Intent open = new Intent(this, MainActivity.class).putExtra("dienst", 0).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return new Notification.Builder(this, WAITING).setSmallIcon(R.drawable.ic_mail).setColor(0xFF0062CC).setShowWhen(false)
+                .setContentTitle("Wartet auf neue E-Mails")
+                .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build();
+    }
+
+    private static NotificationChannel channel(Context c) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        NotificationChannel ch = new NotificationChannel(WAITING, "Dauerhinweis (kann aus)", NotificationManager.IMPORTANCE_LOW);
+        ch.setShowBadge(false);
+        nm.createNotificationChannel(ch); // aendert nichts, was der Nutzer selbst eingestellt hat
+        return nm.getNotificationChannel(WAITING);
+    }
+
+    static boolean hintShown(Context c) { return channel(c).getImportance() != NotificationManager.IMPORTANCE_NONE; }
+
+    /** Ausblenden darf den Hinweis nur der Nutzer selbst, in den Einstellungen von Android. */
+    static void hintSettings(Context c) {
+        c.startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, c.getPackageName()).putExtra(Settings.EXTRA_CHANNEL_ID, WAITING));
+    }
+
+    /** Bis Version 1.7 stand hier dauerhaft die Zahl der ungelesenen Mails. */
+    static void tidy(Context c) {
+        try { c.getSystemService(NotificationManager.class).deleteNotificationChannel("mails"); } catch (SecurityException e) { android.util.Log.w("CloudDeck", e); }
     }
 
     private void wake() { synchronized (bell) { poked = true; bell.notifyAll(); } }
@@ -188,25 +217,14 @@ public class Push extends Service {
     // ----- Nachsehen und melden -----
     static synchronized void check(Context c, Net net) throws IOException {
         SharedPreferences p = Store.prefs(c);
-        net.imap("INBOX", "NOOP", null);
-        List<Long> open = net.unseenIds();
-        long newest = 0;
-        for (long u : open) newest = Math.max(newest, u);
-        long last = p.getLong("push-letzte", 0);
-        // Beim ersten Mal (oder wenn Apple die Nummern neu vergibt) nur merken, nicht alles Alte melden.
-        if (p.getLong("push-folge", -1) != net.validity) last = Math.max(newest, net.uidNext - 1);
+        Net.News news = net.news(p.getLong("push-folge", -1), p.getLong("push-letzte", 0));
         Set<Integer> ids = new HashSet<>();
+        for (long u : news.open) ids.add((int) u);
         StringBuilder fresh = new StringBuilder();
-        int n = 0;
-        open.sort((a, b) -> Long.compare(b, a));
-        for (long u : open) {
-            ids.add((int) u);
-            if (u > last && n++ < MOST) fresh.append(fresh.length() == 0 ? "" : ",").append(u);
-        }
+        for (long u : news.fresh.subList(0, Math.min(MOST, news.fresh.size()))) fresh.append(fresh.length() == 0 ? "" : ",").append(u);
         List<Preview> mails = fresh.length() == 0 || MainActivity.visible ? java.util.Collections.emptyList()
                 : Preview.parse(net.imap("INBOX", "UID FETCH " + fresh + " " + Preview.WHAT, null));
-        p.edit().putLong("push-folge", net.validity).putLong("push-letzte", Math.max(last, newest)).apply();
-        Unread.show(c, open.size());
+        p.edit().putLong("push-folge", net.validity).putLong("push-letzte", news.last).apply();
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         for (Preview m : mails) notify(c, nm, m);
         // Anderswo gelesene oder geloeschte Mails: Meldung zuruecknehmen.

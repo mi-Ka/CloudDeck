@@ -124,6 +124,7 @@ class Bridge {
             case "wanted": { long uid = wanted; wanted = 0; return uid; }
             case "push": return push(a);
             case "web": app.openOnWeb(a.getString("service")); return true;
+            case "map": app.openMap(a.getString("query")); return true;
             case "open": open(Uri.parse(a.getString("url"))); return true;
             case "save": save(a.getString("name"), a.optString("type"), bytes(a, "data")); return true;
         }
@@ -168,7 +169,8 @@ class Bridge {
             if (a.getBoolean("on")) { app.askForNotifications(); app.runOnUiThread(app::startPush); } else Push.stop(app);
         }
         if (a.has("battery")) app.runOnUiThread(app::askForBattery);
-        return new JSONObject().put("on", Push.wanted(app)).put("lock", p.getBoolean("push-sperre", true)).put("battery", app.unrestricted());
+        if (a.has("hint")) app.runOnUiThread(() -> Push.hintSettings(app));
+        return new JSONObject().put("hint", Push.hintShown(app)).put("on", Push.wanted(app)).put("lock", p.getBoolean("push-sperre", true)).put("battery", app.unrestricted());
     }
 
     private void open(Uri uri) {

@@ -34,7 +34,7 @@ namespace CloudDeck
         bool polling;
         public Action<int> UnreadChanged = delegate { };
         public Action<CoreWebView2> AccountChanged = delegate { };
-        public Action<string> OpenWeb = delegate { };
+        public Action<string> OpenWeb = delegate { }, OpenMap = delegate { };
         public Action<List<Preview>, int> Arrived = delegate { };
         public long Wanted; // Mail, deren Meldung angeklickt wurde
         long last = -1, validity;
@@ -132,6 +132,7 @@ namespace CloudDeck
                     if (a.ContainsKey("on")) { if ((bool)a["on"]) File.Delete(Quiet); else File.WriteAllText(Quiet, ""); }
                     return new { on = !File.Exists(Quiet) };
                 case "logout": Forget(); AccountChanged(core); return true;
+                case "map": OpenMap((string)a["query"]); return true;
                 case "web": OpenWeb((string)a["service"]); return true;
                 case "open": Hosts.OpenExternally((string)a["url"]); return true;
                 case "save": return Save((string)a["name"], Bytes(a["data"]));

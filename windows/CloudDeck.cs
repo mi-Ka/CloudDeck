@@ -26,13 +26,15 @@ namespace CloudDeck
     class Service
     {
         public readonly string Name, Path, Glyph, App;
+        readonly string web;
+        public string Next; // einmaliges Ziel beim naechsten Oeffnen
         public WebView2 View;
         public RailButton Button;
-        public Service(string name, string path, int glyph, string app = null)
+        public Service(string name, string path, int glyph, string app = null, string web = null)
         {
-            Name = name; Path = path; App = app; Glyph = char.ConvertFromUtf32(glyph);
+            Name = name; Path = path; App = app; this.web = web; Glyph = char.ConvertFromUtf32(glyph);
         }
-        public string WebUrl { get { return "https://www.icloud.com/" + Path; } }
+        public string WebUrl { get { return web ?? "https://www.icloud.com/" + Path; } }
         // Mail, Kalender und Kontakte laufen in der eigenen Oberflaeche mit App-Passwort.
         public string Url { get { return App == null ? WebUrl : Local.Origin + "index.html#" + App; } }
     }
@@ -194,10 +196,13 @@ namespace CloudDeck
             new Service("Kontakte", "contacts/", 0xE77B, "contacts"),
             new Service("Erinnerung", "reminders/", 0xE73A),
             new Service("Wo ist?", "find/", 0xE707),
+            new Service("Karten", "karten/", 0xE81E, null, Maps),
             new Service("Pages", "pages/", 0xE8A5),
             new Service("Numbers", "numbers/", 0xE9D2),
             new Service("Keynote", "keynote/", 0xE786)
         };
+        // Apples Karten im Web: ohne Anmeldung und ohne API-Schluessel.
+        const string Maps = "https://maps.apple.com/";
         readonly Panel rail = new Panel();
         readonly Panel content = new Panel();
         readonly RailButton reload = new RailButton();
@@ -218,7 +223,7 @@ namespace CloudDeck
         {
             this.dataDir = dataDir;
             this.showMessage = showMessage;
-            bridge = new Bridge(dataDir, this) { UnreadChanged = ShowUnread, AccountChanged = ReloadLocalViews, OpenWeb = OpenOnWeb, Arrived = Announce };
+            bridge = new Bridge(dataDir, this) { UnreadChanged = ShowUnread, AccountChanged = ReloadLocalViews, OpenWeb = OpenOnWeb, OpenMap = OpenOnMap, Arrived = Announce };
 #if TEST
             poll.Interval = 2000;
 #endif
@@ -371,6 +376,14 @@ namespace CloudDeck
             if (x != null && x.View != null) x.View.CoreWebView2.Navigate(x.WebUrl);
         }
 
+        void OpenOnMap(string query)
+        {
+            Service x = services.Find(delegate(Service y) { return y.Name == "Karten"; });
+            x.Next = Maps + "search?query=" + Uri.EscapeDataString(query);
+            Select(x);
+            if (x.View != null && x.View.CoreWebView2 != null && x.Next != null) { x.View.CoreWebView2.Navigate(x.Next); x.Next = null; }
+        }
+
         Task<CoreWebView2Environment> Env()
         {
             if (environment == null)
@@ -403,7 +416,8 @@ namespace CloudDeck
                     view.CoreWebView2.SetVirtualHostNameToFolderMapping(Local.Host, Path.Combine(Application.StartupPath, "ui"), CoreWebView2HostResourceAccessKind.DenyCors);
                     view.CoreWebView2.WebMessageReceived += bridge.Receive;
                 }
-                view.CoreWebView2.Navigate(svc.Url);
+                string target = svc.Next ?? svc.Url; svc.Next = null;
+                view.CoreWebView2.Navigate(target);
             }
             catch (Exception ex)
             {

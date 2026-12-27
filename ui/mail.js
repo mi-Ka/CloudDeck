@@ -1,6 +1,11 @@
 'use strict';
 const ROLE = { inbox: 'Eingang', drafts: 'Entwürfe', sent: 'Gesendet', junk: 'Spam', trash: 'Papierkorb', archive: 'Archiv' };
-const FILTER = { UNSEEN: 'Ungelesen', FLAGGED: 'Markiert' };
+// Filter wie auf dem iPhone. key: Suchausdruck fuer den Mailserver; innerhalb der ersten beiden Gruppen gilt „oder“.
+const FILTER = [
+  ['Einschließlich', { unseen: ['unread', 'Ungelesen', () => 'UNSEEN'], flagged: ['flag', 'Markiert', () => 'FLAGGED'] }],
+  ['Adressiert', { to: ['user', 'An: Mich', () => 'TO ' + Imap.quote(Setup.account.mail)], cc: ['reply', 'Kopie: An mich', () => 'CC ' + Imap.quote(Setup.account.mail)] }],
+  ['', { files: ['clip', 'Nur E-Mails mit Anhängen', () => 'HEADER Content-Type "multipart/mixed"'], vip: ['star', 'Nur von VIP', () => Imap.any(Object.keys(MailView.vips).map(m => 'FROM ' + Imap.quote(m)))], today: ['cal', 'Nur heute gesendete E-Mails', () => { const d = new Date(); return `SENTSINCE ${d.getDate()}-${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[d.getMonth()]}-${d.getFullYear()}`; }] }]
+];
 const FACES = ['#c98a12', '#b856b0', '#5b7fc7', '#7d5ce0', '#cf7431', '#2f8f83', '#c4505f', '#4c8a3f'];
 // Apple gibt seine Kategorien nicht ueber IMAP heraus. CloudDeck sortiert deshalb selbst nach Absender, Betreff und Kopfzeilen.
 const CATS = { primary: ['user', 'Primär'], buy: ['cart', 'Transaktionen'], updates: ['chat', 'Updates'], promo: ['horn', 'Werbeaktionen'] };
@@ -21,14 +26,16 @@ const MailView = {
     this.listBox = h('div', { class: 'rows', role: 'listbox', 'aria-multiselectable': 'true', 'aria-label': 'Nachrichten', onkeydown: e => this.keys(e), onscroll: () => { const b = this.listBox; if (b.scrollTop + b.clientHeight > b.scrollHeight - 400) this.more(); } });
     this.title = h('h1', {}); this.info = h('div', { class: 'info' });
     this.search = h('input', { type: 'search', placeholder: 'Suchen', 'aria-label': 'Mails durchsuchen', onchange: guard(() => { this.query = this.search.value.trim(); return this.load(); }) });
-    this.filterButton = iconButton('filter', 'Nur ungelesene anzeigen', guard(() => { this.filter = this.filter ? '' : 'UNSEEN'; return this.load(); }));
+    this.filterButton = iconButton('filter', 'Filter', guard(() => { this.filter = this.filter ? '' : this.filterKeys(); return this.load(); }));
+    this.allButton = h('button', { type: 'button', class: 'pill touch', onclick: () => { this.sel = new Set(this.sel.size === this.rows.length ? [] : this.rows.map(r => r.uid)); this.selectionChanged(); } });
+    this.cats = h('div', { class: 'cats', role: 'group', 'aria-label': 'Kategorien' });
     this.pickButton = h('button', { type: 'button', class: 'pill touch', onclick: () => this.pick(!this.picking) }, 'Auswählen');
     this.bulk = h('div', { class: 'bulk' });
     this.detail = h('section', { class: 'detail' });
     this.side.append(h('header', {}, sideToggle('desk'), h('h1', { class: 'phone' }, 'Postfächer'), h('i', { class: 'gap' }), viewMenu(() => this.load(), () => this.gearItems())), this.sideRows, grip('side'));
     app.replaceChildren(this.side,
       h('section', { class: 'list' }, h('header', {}, iconButton('back', 'Postfächer', () => pane(0), { class: 'ib phone' }), sideToggle('back'), h('div', { class: 'search' }, icon('search'), this.search), iconButton('compose', 'Neue E-Mail', () => this.compose({}), { class: 'ib phone' })),
-        h('div', { class: 'head' }, h('div', {}, this.title, this.info), this.pickButton, this.filterButton), this.listBox, this.bulk, grip('list')),
+        h('div', { class: 'head' }, h('div', {}, this.title, this.info), this.allButton, this.pickButton, this.filterButton), this.cats, this.listBox, this.bulk, grip('list')),
       this.detail);
     this.filter = this.query = this.cat = ''; this.clearDetail();
     pane(1);
@@ -42,7 +49,7 @@ const MailView = {
     const old = await Cache.get('post'); if (!old || !old.folders.length) return;
     this.folders = old.folders; this.folder = this.byRole('inbox') || this.folders[0]; this.uids = old.uids; this.rows = old.rows.map(r => ({ ...r, date: new Date(r.date) })); this.next = this.rows.length;
     this.unread = old.unread; this.catUnread = old.cats; this.flagged.count = old.flagged; Imap.sources = this.sourcesOf();
-    this.title.textContent = this.here(); this.drawSide(); this.drawRows(); this.drawInfo();
+    this.drawTitle(); this.drawSide(); this.drawRows(); this.drawInfo();
   },
   keep() {
     if (!this.folder || this.folder.role !== 'inbox' || this.query || this.filter || this.cat || !this.next) return;
@@ -119,7 +126,29 @@ const MailView = {
       ondrop: guard(async e => { e.preventDefault(); e.currentTarget.classList.remove('drop'); if (!can()) return; const ms = this.drag; this.drag = null; await this.moveTo(ms, this.folder, f); })
     }, icon(sign), h('span', {}, label), unread ? h('b', { class: 'count' }, num(unread)) : null);
   },
+  // Kategorien ueber der Liste (Handy), wie in Apples Mail-App
+  drawCats() {
+    const inbox = this.byRole('inbox'); this.cats.hidden = !inbox || this.folder !== inbox || this.cat === 'vip' || !Pref.get('mail-kategorien', true); if (this.cats.hidden) return;
+    this.cats.inert = this.picking;
+    this.cats.replaceChildren(...[...Object.entries(CATS), ['', ['inbox', 'Alle E-Mails']]].map(([c, [i, text]]) => {
+      const n = c && this.catUnread[c];
+      return h('button', { type: 'button', class: 'c-' + (c || 'all') + (c === this.cat ? ' on' : ''), 'aria-pressed': String(c === this.cat), 'aria-label': text + (n ? `, ${num(n)} ungelesen` : ''), onclick: guard(() => { if (c === this.cat) return; this.cat = c; this.filter = this.query = this.search.value = ''; this.drawSide(); return this.load(); }) }, icon(i), c === this.cat ? h('span', {}, text) : n ? h('i') : null);
+    }));
+  },
+  drawTitle() { this.title.textContent = this.picking && this.sel.size ? num(this.sel.size) + ' ausgewählt' : this.here(); },
+  // Zuletzt gewaehlter Filter; der Knopf schaltet ihn ein und aus.
+  get wish() { const w = Pref.get('mail-filter', {}), some = Object.keys(w).filter(k => w[k] && (k !== 'vip' || Object.keys(this.vips).length)); return some.length ? some : ['unseen']; },
+  filterKeys() { return FILTER.map(([title, set]) => { const on = Object.keys(set).filter(k => this.wish.includes(k)).map(k => set[k][2]()); return title && on.length ? Imap.any(on) : on.join(' '); }).filter(Boolean).join(' '); },
+  filterNames() { return FILTER.flatMap(([, set]) => Object.entries(set)).filter(([k]) => this.wish.includes(k)).map(([, x]) => x[1].replace(/^Nur (von )?/, '').replace(/^heute/, 'Heute')).join(', '); },
+  askFilter() {
+    const now = Object.fromEntries(this.wish.map(k => [k, true])), noVip = !Object.keys(this.vips).length;
+    const body = h('div', { class: 'event' }, FILTER.map(([title, set]) => [title ? h('h3', {}, title) : null, h('div', { class: 'box' + (title ? '' : ' apart') }, Object.entries(set).map(([k, [i, text]]) => h('label', { class: 'line f-' + k }, icon(i), h('span', {}, text), h('input', { type: 'checkbox', class: title ? 'mark' : 'switch', role: title ? null : 'switch', checked: !!now[k], disabled: k === 'vip' && noVip, onchange: e => { now[k] = e.currentTarget.checked; } }))))]),
+      noVip ? h('p', { class: 'muted' }, 'VIP: Lange auf eine Mail drücken oder Rechtsklick, dann „Absender zu VIP hinzufügen“.') : null);
+    const apply = () => { const any = Object.values(now).some(Boolean); if (any) Pref.set('mail-filter', now); this.filter = any ? this.filterKeys() : ''; this.load().catch(fail); };
+    dialog('Filter', body, [{ text: 'Fertig', kind: 'primary', run: apply }], apply, true);
+  },
   drawSide() {
+    this.drawCats();
     const top = this.sideRows.scrollTop, own = this.folders.filter(f => !f.role);
     const inbox = this.byRole('inbox'), views = f => f !== inbox ? [] : [...(Pref.get('mail-kategorien', true) ? Object.keys(CATS).map(c => this.navRow(f, c)) : []), this.navRow(f, 'vip'), this.navRow(this.flagged)];
     this.sideRows.replaceChildren(...this.folders.filter(f => f.role).flatMap(f => [this.navRow(f), ...views(f)]),
@@ -195,9 +224,10 @@ const MailView = {
   // ----- Liste -----
   async load(quiet) {
     const token = ++this.token, folder = this.folder, cat = this.cat;
-    this.title.textContent = this.here(); this.sorting = false;
+    this.sorting = false;
     this.filterButton.classList.toggle('active', !!this.filter); this.filterButton.setAttribute('aria-pressed', String(!!this.filter));
     if (!quiet) { this.anchor = null; this.picking = false; this.clearDetail(); this.info.textContent = ''; this.listBox.replaceChildren(spinner()); }
+    this.drawTitle(); this.drawCats();
     const size = Math.max(40, quiet ? Math.min(this.rows.length, 200) : 0);
     const all = await Imap.search(folder.raw, this.query, this.filter); let uids = all, rest = [];
     if (cat) {
@@ -229,7 +259,7 @@ const MailView = {
   },
   drawInfo() {
     const n = this.uids.length, unread = this.cat ? this.catUnread[this.cat] : this.folder.virtual ? 0 : this.folder.role === 'inbox' ? this.unread : this.folder.unread;
-    if (this.filter) return this.info.replaceChildren('Gefiltert nach: ', h('button', { type: 'button', class: 'link', onclick: e => menuBelow(e.currentTarget, Object.entries(FILTER).map(([k, text]) => ({ icon: k === 'UNSEEN' ? 'unread' : 'flag', text, run: () => { this.filter = k; return this.load(); } }))) }, FILTER[this.filter]));
+    if (this.filter) return this.info.replaceChildren('Gefiltert nach: ', h('button', { type: 'button', class: 'link', onclick: () => this.askFilter() }, this.filterNames()));
     this.info.textContent = this.query ? num(n) + ' Treffer' : `${num(n)} ${n === 1 ? 'Nachricht' : 'Nachrichten'}` + (unread ? `, ${num(unread)} ungelesen` : '') + (this.sorting ? ' – sortiere …' : '');
   },
   async more() {
@@ -394,11 +424,20 @@ const MailView = {
     if (!n) return this.detail.replaceChildren(this.toolbar([]), empty('Keine E-Mail ausgewählt'));
     this.detail.replaceChildren(this.toolbar(n === 1 ? ms : []), h('div', { class: 'empty many' }, h('div', {}, icon('stack'), h('p', {}, n === 1 ? '1 E-Mail ausgewählt' : num(n) + ' E-Mails ausgewählt'), h('div', { class: 'choices' }, this.bulkButtons()))));
   },
-  bulkButtons(short) {
+  bulkButtons() {
     const button = (text, run) => h('button', { type: 'button', class: 'link', disabled: !this.sel.size, onclick: guard(e => run(this.selected(), e)) }, text);
-    return [button('Markieren', (ms, e) => menuBelow(e.target, this.markItems(ms, this.folder))), button('Bewegen', ms => this.askMove(ms, this.folder)), button(this.folder.role === 'trash' ? 'Löschen' : short ? 'Papierkorb' : 'In Papierkorb bewegen', ms => this.trash(ms, this.folder))];
+    return [button('Markieren', (ms, e) => menuBelow(e.target, this.markItems(ms, this.folder))), button('Bewegen', ms => this.askMove(ms, this.folder)), button(this.folder.role === 'trash' ? 'Löschen' : 'In Papierkorb bewegen', ms => this.trash(ms, this.folder))];
   },
-  drawBulk() { this.bulk.replaceChildren(...(this.picking ? [h('span', {}, this.sel.size ? num(this.sel.size) + ' ausgewählt' : 'Auswählen'), ...this.bulkButtons(true)] : [])); this.bulk.hidden = !this.picking; this.listBox.classList.toggle('picking', this.picking); this.pickButton.textContent = this.picking ? 'Fertig' : 'Auswählen'; },
+  drawBulk() {
+    const ms = () => this.selected(), folder = this.folder, b = (i, text, run, extra) => iconButton(i, text, guard(run), { disabled: !this.sel.size, class: 'ib ' + (extra || '') });
+    const spam = () => folder.role !== 'junk' && this.byRole('junk') ? [{ icon: 'junk', text: 'In „Spam“ bewegen', danger: true, run: () => this.moveTo(ms(), folder, this.byRole('junk')) }] : [];
+    // Nach dem Markieren endet die Auswahl, wie auf dem iPhone.
+    const marks = () => this.markItems(ms(), folder).reverse().map(x => ({ ...x, run: async () => { await x.run(); this.pick(false); } }));
+    this.bulk.replaceChildren(...(this.picking ? [b('flag', 'Markieren', e => menuBelow(e.currentTarget || e.target, [...spam(), ...marks()], this.sel.size === 1 ? '1 E-Mail' : num(this.sel.size) + ' E-Mails')), b('folder', 'Bewegen', () => this.askMove(ms(), folder)), b('trash', folder && folder.role === 'trash' ? 'Endgültig löschen' : 'In Papierkorb bewegen', () => this.trash(ms(), folder))] : []));
+    this.bulk.hidden = this.allButton.hidden = !this.picking; this.filterButton.hidden = this.picking; this.cats.inert = this.picking; this.listBox.classList.toggle('picking', this.picking);
+    this.pickButton.textContent = this.picking ? 'Fertig' : 'Auswählen'; this.allButton.textContent = this.sel.size && this.sel.size === this.rows.length ? 'Keine' : 'Alle auswählen';
+    if (folder) this.drawTitle();
+  },
   pick(on, m) { this.picking = on; this.sel = new Set(on && m ? [m.uid] : []); this.anchor = m ? m.uid : null; this.selectionChanged(); },
   clearDetail() { this.sel.clear(); this.current = null; this.drawMany(); this.drawBulk(); },
   keys(e) {

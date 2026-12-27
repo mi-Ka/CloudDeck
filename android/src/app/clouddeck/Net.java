@@ -239,9 +239,35 @@ class Net {
 
     int unseen() throws IOException { return unseenIds().size(); }
 
-    List<Long> unseenIds() throws IOException {
+    List<Long> unseenIds() throws IOException { return search("UNSEEN UNDELETED"); }
+
+    /** Was seit der letzten Pruefung eingetroffen ist. */
+    static class News {
+        /** Alle ungelesenen Mails; davon neu (neueste zuerst); hoechste bekannte Nummer. */
+        List<Long> open, fresh = new java.util.ArrayList<>();
+        long last;
+    }
+
+    /** series und last: Nummernkreis und hoechste Nummer der letzten Pruefung. Jede Mail gilt hoechstens einmal als neu. */
+    News news(long series, long last) throws IOException {
+        News r = new News();
+        imap("INBOX", "NOOP", null);
+        boolean first = series != validity;
+        // Zuerst alle Neuankoemmlinge, auch schon gelesene: Wird so eine Mail spaeter wieder ungelesen, ist sie trotzdem nicht neu.
+        List<Long> arrived = first ? new java.util.ArrayList<>() : search("UID " + (last + 1) + ":*");
+        r.open = unseenIds();
+        r.last = first ? uidNext - 1 : last;
+        // Beim ersten Mal (oder wenn Apple die Nummern neu vergibt) nur merken, nicht alles Alte melden.
+        if (!first) for (long u : r.open) if (u > last) r.fresh.add(u);
+        r.fresh.sort(java.util.Collections.reverseOrder());
+        for (long u : arrived) r.last = Math.max(r.last, u);
+        for (long u : r.open) r.last = Math.max(r.last, u);
+        return r;
+    }
+
+    private List<Long> search(String what) throws IOException {
         List<Long> out = new java.util.ArrayList<>();
-        String all = new String(imap("INBOX", "UID SEARCH UNSEEN UNDELETED", null), StandardCharsets.ISO_8859_1);
+        String all = new String(imap("INBOX", "UID SEARCH " + what, null), StandardCharsets.ISO_8859_1);
         for (String line : all.split("\r?\n"))
             if (line.startsWith("* SEARCH")) {
                 for (String id : line.substring(8).trim().split(" +")) if (!id.isEmpty()) out.add(Long.parseLong(id));

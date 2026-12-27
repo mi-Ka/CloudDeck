@@ -131,7 +131,7 @@ const ContactsView = {
       h('div', { class: 'scroll card' }, h('div', { class: 'big' }, avatar(c.name, c.photo), h('h2', {}, c.name), c.org && c.org !== c.name ? h('p', { class: 'muted' }, c.org) : null, h('div', { class: 'rounds' }, round('phone', 'Anrufen', c.phones[0] && tel(c.phones[0])), round('unread', 'E-Mail schreiben', c.mails[0] && (() => this.mail(c))))),
         c.phones.map(p => row(label(p.label, 'Telefon'), link(p.value, tel(p)))),
         c.mails.map(m => row(label(m.label, 'E-Mail'), link(m.value, () => this.mail(c, m.value)))),
-        c.addresses.map(a => row(label(a.label, 'Adresse'), a.value)), c.urls.map(u => row(label(u.label, 'Webseite'), /^https?:/i.test(u.value) ? link(u.value, go(u.value)) : u.value)),
+        c.addresses.map(a => row(label(a.label, 'Adresse'), h('button', { type: 'button', class: 'link', title: 'In Karten öffnen', onclick: guard(() => Maps.open(a.value)) }, a.value))), c.urls.map(u => row(label(u.label, 'Webseite'), /^https?:/i.test(u.value) ? link(u.value, go(u.value)) : u.value)),
         c.bday ? row('Geburtstag', (b => b.d ? new Date(b.y || 1604, b.m, b.d, 12).toLocaleDateString('de', b.y ? { dateStyle: 'long' } : { day: 'numeric', month: 'long' }) : c.bday)(Vcard.birth(c))) : null, c.note ? row('Notizen', c.note) : null));
   },
   edit(c) {
