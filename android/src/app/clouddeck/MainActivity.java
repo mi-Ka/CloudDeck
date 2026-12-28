@@ -6,7 +6,6 @@ import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -23,7 +22,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
-import android.webkit.GeolocationPermissions;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -48,12 +46,12 @@ import org.json.JSONException;
 
 /** Zeigt das originale iCloud.com; Cookies bleiben dauerhaft im privaten App-Speicher. */
 public class MainActivity extends Activity {
-    private static final int PICK_FILE = 1, LOCATE = 3;
+    private static final int PICK_FILE = 1;
     private static final String[] NAMES = {"Mail", "Kalender", "Kontakte", "Fotos", "Drive", "Notizen",
-            "Erinnerungen", "Wo ist?", "Pages", "Numbers", "Keynote", "Startseite", "Karten"};
+            "Erinnerungen", "Wo ist?", "Pages", "Numbers", "Keynote", "Startseite"};
     private static final String[] PATHS = {"mail/", "calendar/", "contacts/", "photos/", "iclouddrive/", "notes/",
-            "reminders/", "find/", "pages/", "numbers/", "keynote/", "", ""};
-    private static final int HOME = 11, MAPS = 12; // die Nummern sind gespeichert: Neues nur hinten anfuegen
+            "reminders/", "find/", "pages/", "numbers/", "keynote/", ""};
+    private static final int HOME = 11; // die Nummern sind gespeichert: Neues nur hinten anfuegen; 12 war Karten
     /** Die ersten drei laufen in der eigenen Oberflaeche mit App-Passwort. */
     private static final String[] LOCAL = {"mail", "calendar", "contacts"};
     private static final String ORIGIN = "https://clouddeck.example/";
@@ -76,10 +74,6 @@ public class MainActivity extends Activity {
         @Override public void run() { bridge.poll(); timer.postDelayed(this, 60000); }
     };
     private ValueCallback<Uri[]> fileCallback;
-    /** Karten wartet auf die Freigabe des Standorts. */
-    private GeolocationPermissions.Callback located;
-    private String locatedFor;
-    private boolean locate;
     private boolean dark;
 
     @Override
@@ -109,10 +103,10 @@ public class MainActivity extends Activity {
             final int index = i;
             boolean more = i == ICONS.length;
             tabs[i] = tab(more ? "Mehr" : NAMES[i], more ? R.drawable.ic_mehr : ICONS[i]);
-            tabs[i].setOnClickListener(v -> { if (more) showMore(v); else open(index == ICONS.length - 1 ? lastTab() : index); });
+            tabs[i].setOnClickListener(v -> { if (more) showMore(v); else open(index); });
             nav.addView(tabs[i], new LinearLayout.LayoutParams(0, dp(56), 1));
         }
-        nameLastTab();
+        showPhotosTab();
         root.addView(nav);
         setContentView(root);
 
@@ -143,37 +137,7 @@ public class MainActivity extends Activity {
             }
             return true;
         }
-
-        @Override
-        public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
-            Uri from = Uri.parse(origin);
-            if (!"https".equals(from.getScheme()) || !"maps.apple.com".equals(from.getHost())) { callback.invoke(origin, false, false); return; }
-            if (mayLocate()) { callback.invoke(origin, true, false); return; }
-            if (located != null) located.invoke(origin, false, false);
-            located = callback;
-            locatedFor = origin;
-            requestPermissions(new String[]{"android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"}, LOCATE);
-        }
-
-        @Override
-        public void onGeolocationPermissionsHidePrompt() { located = null; }
     };
-
-    private boolean mayLocate() {
-        return checkSelfPermission("android.permission.ACCESS_FINE_LOCATION") == PackageManager.PERMISSION_GRANTED
-                || checkSelfPermission("android.permission.ACCESS_COARSE_LOCATION") == PackageManager.PERMISSION_GRANTED;
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int request, String[] names, int[] results) {
-        super.onRequestPermissionsResult(request, names, results);
-        if (request != LOCATE) return;
-        boolean ok = mayLocate();
-        Store.prefs(this).edit().putBoolean("standort-gefragt", true).apply();
-        if (located != null) located.invoke(locatedFor, ok, false);
-        located = null;
-        if (!ok) toast("Ohne Standort zeigt Karten nicht, wo du bist. Erlauben: Android-Einstellungen > Apps > CloudDeck > Berechtigungen > Standort.");
-    }
 
     private void setUpWeb() {
         WebSettings s = web.getSettings();
@@ -198,7 +162,7 @@ public class MainActivity extends Activity {
                     openLocal(own);
                     return true;
                 }
-                // Ein Ort, den eine iCloud-Seite verlinkt, geht zur Navigation an die Karten-App. Innerhalb von „Karten“ bleibt alles in der App.
+                // Ein Ort, den eine iCloud-Seite verlinkt, geht zur Navigation an die Karten-App.
                 String place = request.isForMainFrame() && request.hasGesture() && !MapLink.isMap(String.valueOf(view.getUrl())) ? MapLink.geo(uri.toString()) : null;
                 if (place != null) {
                     try {
@@ -236,11 +200,6 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 view.evaluateJavascript(clickNote(), null);
-                // Karten beginnt beim eigenen Standort; nach einem Nein fragt nur noch der Pfeil auf der Karte.
-                if (locate && url.startsWith(MAPS_WEB)) {
-                    locate = false;
-                    if (mayLocate() || !Store.prefs(MainActivity.this).getBoolean("standort-gefragt", false)) view.evaluateJavascript(asset("karten.js"), null);
-                }
                 CookieManager.getInstance().flush();
             }
 
@@ -421,28 +380,19 @@ public class MainActivity extends Activity {
 
     private void showOnline(boolean on) {
         Store.prefs(this).edit().putBoolean("icloud-dienste", on).apply();
-        nameLastTab();
+        showPhotosTab();
         int now = Store.prefs(this).getInt("dienst", 0);
         // Auch Mail, Kalender und Kontakte koennen gerade online laufen.
-        if (!on && now != MAPS && web.getVisibility() == View.VISIBLE) open(now < LOCAL.length ? now : 0);
+        if (!on && web.getVisibility() == View.VISIBLE) open(now < LOCAL.length ? now : 0);
         else select(now);
         toast(on ? "Fotos, Drive, Notizen und weitere stehen jetzt unter „Mehr“" : "iCloud-Dienste mit Anmeldung ausgeblendet");
     }
 
-    /** Vierter Knopf: Fotos oder, solange die iCloud-Dienste ausgeblendet sind, Karten. */
-    private int lastTab() { return onlineShown(this) ? ICONS.length - 1 : MAPS; }
-
-    private void nameLastTab() {
-        LinearLayout tab = tabs[ICONS.length - 1];
-        boolean maps = lastTab() == MAPS;
-        tab.setContentDescription(NAMES[lastTab()]);
-        ((ImageView) ((FrameLayout) tab.getChildAt(0)).getChildAt(0)).setImageResource(maps ? R.drawable.ic_karten : R.drawable.ic_fotos);
-        ((TextView) tab.getChildAt(1)).setText(NAMES[lastTab()]);
-    }
+    /** Fotos braucht die iCloud-Anmeldung; ohne sie bleiben Mail, Kalender, Kontakte und „Mehr“. */
+    private void showPhotosTab() { tabs[ICONS.length - 1].setVisibility(onlineShown(this) ? View.VISIBLE : View.GONE); }
 
     private void select(int index) {
-        int slot = index == lastTab() ? ICONS.length - 1 : Math.min(index, ICONS.length);
-        for (int i = 0; i < tabs.length; i++) paint(tabs[i], i == slot);
+        for (int i = 0; i < tabs.length; i++) paint(tabs[i], i == Math.min(index, ICONS.length));
     }
 
     /** Führt die Adresse zu einem Dienst, den CloudDeck selbst anzeigt? Liefert dessen Nummer oder -1. */
@@ -455,14 +405,13 @@ public class MainActivity extends Activity {
     }
 
     private void open(int index) {
-        if (index >= LOCAL.length && index != MAPS && !onlineShown(this)) index = 0;
+        if (index > HOME || index >= LOCAL.length && !onlineShown(this)) index = 0;
         Store.prefs(this).edit().putInt("dienst", index).apply();
         select(index);
         boolean own = index < LOCAL.length;
         local.setVisibility(own ? View.VISIBLE : View.GONE);
         web.setVisibility(own ? View.GONE : View.VISIBLE);
-        locate = index == MAPS;
-        if (!own) { online = null; web.loadUrl(index == MAPS ? MAPS_WEB : WEB + PATHS[index]); }
+        if (!own) { online = null; web.loadUrl(WEB + PATHS[index]); }
         else if (localLoaded) local.evaluateJavascript("location.hash='" + LOCAL[index] + "'", null);
         else { localLoaded = true; local.loadUrl(ORIGIN + "index.html#" + LOCAL[index]); }
     }
@@ -470,10 +419,7 @@ public class MainActivity extends Activity {
     private void showMore(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
         boolean online = onlineShown(this);
-        for (int i = ICONS.length; online && i <= HOME; i++) {
-            menu.getMenu().add(0, i, i, NAMES[i]);
-            if (NAMES[i].equals("Wo ist?")) menu.getMenu().add(0, MAPS, i, NAMES[MAPS]);
-        }
+        for (int i = ICONS.length; online && i <= HOME; i++) menu.getMenu().add(0, i, i, NAMES[i]);
         menu.getMenu().add(1, 100, 100, "Neu laden");
         if (!getString(R.string.update_repo).isEmpty()) menu.getMenu().add(1, 102, 100, "Nach Updates suchen");
         menu.getMenu().add(1, 103, 100, "iCloud-Dienste mit Anmeldung").setCheckable(true).setChecked(online);
